@@ -44,6 +44,11 @@ updates:
       # fuzzysort 4 ranks the language picker's results differently.
       - dependency-name: fuzzysort
         update-types: [version-update:semver-major]
+      # @formatjs/unplugin 2 inlines other defaultMessage strings (a plural's
+      # surrounding text moves out of its branches) and splits chunks
+      # differently.
+      - dependency-name: "@formatjs/unplugin"
+        update-types: [version-update:semver-major]
       # Types for emoji-mart 5; the UI uses emoji-mart-lazyload, a v3 fork.
       - dependency-name: "@types/emoji-mart"
         update-types: [version-update:semver-major]
