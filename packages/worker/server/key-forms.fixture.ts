@@ -113,7 +113,7 @@ export const JCS_DOCUMENTS: Readonly<Record<string, unknown>> = {
     a: 5,
     "": 6,
     "ÿ\u0001": 7,
-    content: 'tab\tnl\ncr\rbs\bff\fnul\u0000us\u001fdells ps  </script> "q" \\ / 😀',
+    content: 'tab\tnl\ncr\rbs\bff\fnul\u0000us\u001fdells\u2028ps\u2029 </script> "q" \\ / 😀',
     nested: { z: [true, false, null, { y: "", x: [] }], a: {} },
   },
   signed: {
@@ -144,7 +144,7 @@ export const MASTODON_JCS: Readonly<Record<string, string>> = {
   numbers:
     '{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/data-integrity/v1"],"attributedTo":"https://fep.example/users/alice","id":"https://fep.example/users/alice/numbers","type":"Note","values":[0,0,1,-1,1.5,0.1,100,1e+21,1e-7,0.000001,123456789,0.0000123,3.14159,0.3,12345678901234570000,9007199254740992,4.940656458412465e-324,1.797693134862316e+308,9007199254740992,0.000001234,123.456,100000000000000000000,150000000000000000000,4.35,333333333.3333333]}',
   strings:
-    '{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/data-integrity/v1"],"B":4,"a":5,"attributedTo":"https://fep.example/users/alice","content":"tab\\tnl\\ncr\\rbs\\bff\\fnul\\u0000us\\u001fdells ps  </script> \\"q\\" \\\\ / 😀","id":"https://fep.example/users/alice/strings","nested":{"a":{},"z":[true,false,null,{"x":[],"y":""}]},"type":"Note","":6,"é":1,"ÿ\\u0001":7,"😀":2,"�":3}',
+    '{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/data-integrity/v1"],"B":4,"a":5,"attributedTo":"https://fep.example/users/alice","content":"tab\\tnl\\ncr\\rbs\\bff\\fnul\\u0000us\\u001fdells\u2028ps\u2029 </script> \\"q\\" \\\\ / 😀","id":"https://fep.example/users/alice/strings","nested":{"a":{},"z":[true,false,null,{"x":[],"y":""}]},"type":"Note","":6,"é":1,"ÿ\\u0001":7,"😀":2,"�":3}',
   signed:
     '{"@context":["https://www.w3.org/ns/activitystreams","https://w3id.org/security/data-integrity/v1"],"actor":"https://fep.example/users/alice","cc":["https://fep.example/users/alice/followers"],"id":"https://fep.example/users/alice/statuses/1/activity","object":{"attributedTo":"https://fep.example/users/alice","cc":["https://fep.example/users/alice/followers"],"content":"<p>héllo \\"q\\" &amp; 日本語 😀</p>","id":"https://fep.example/users/alice/statuses/1","published":"2026-11-19T00:00:00Z","to":["https://www.w3.org/ns/activitystreams#Public"],"type":"Note"},"published":"2026-11-19T00:00:00Z","to":["https://www.w3.org/ns/activitystreams#Public"],"type":"Create"}',
 };
@@ -541,7 +541,7 @@ export const MASTODON_PROOFS: Readonly<
       a: 5,
       "": 6,
       "ÿ\u0001": 7,
-      content: 'tab\tnl\ncr\rbs\bff\fnul\u0000us\u001fdells ps  </script> "q" \\ / 😀',
+      content: 'tab\tnl\ncr\rbs\bff\fnul\u0000us\u001fdells\u2028ps\u2029 </script> "q" \\ / 😀',
       nested: { z: [true, false, null, { y: "", x: [] }], a: {} },
       proof: {
         type: "DataIntegrityProof",

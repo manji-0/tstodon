@@ -19,6 +19,13 @@ import { fileURLToPath } from "node:url";
 import { jsonldContextsModule } from "./jsonld-contexts-module.mjs";
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
+
+// U+2028 and U+2029 end a line in JavaScript, so a module that holds one raw
+// ends Vitest's `//# vitestSourceMap=` comment early (its `sourcesContent`
+// keeps the source as it is) and fails to load: write them as escapes.
+const escapeLineSeparators = (text) =>
+  text.replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+
 const image = process.env.MASTODON_IMAGE ?? "ghcr.io/mastodon/mastodon:v4.7.6";
 
 const AS = "https://www.w3.org/ns/activitystreams";
@@ -165,7 +172,7 @@ const documents = {
       id: "https://misskey.example/notes/abc",
       type: "Note",
       attributedTo: "https://misskey.example/users/x",
-      content: "<p>a\u0001b   \\ \t 😀</p>",
+      content: "<p>a\u0001b \u2028 \\ \t 😀</p>",
       _misskey_content: "a",
       relative: "not/an/iri",
       to: [PUBLIC],
@@ -280,7 +287,7 @@ writeFileSync(
 
 writeFileSync(
   path("../packages/worker/server/ld-signature.fixture.ts"),
-  `${header("What Mastodon makes of the documents in the script: canonical N-Quads, and its Linked Data signature with a key made for the run.")}
+  escapeLineSeparators(`${header("What Mastodon makes of the documents in the script: canonical N-Quads, and its Linked Data signature with a key made for the run.")}
 export const MASTODON_KEY_ID = ${JSON.stringify(`${alice}#main-key`)};
 
 export const MASTODON_PUBLIC_KEY_PEM = ${JSON.stringify(reference.publicKeyPem)};
@@ -296,11 +303,11 @@ export const MASTODON_FORWARDED: Readonly<Record<string, Readonly<Record<string,
 
 /** \`ActivityPub::LinkedDataSignature#sign!\` of each document. */
 export const MASTODON_SIGNED: Readonly<Record<string, Readonly<Record<string, unknown>>>> = ${JSON.stringify(reference.signed)};
-`,
+`),
 );
 writeFileSync(
   path("../packages/worker/server/own-activity-signature.fixture.ts"),
-  `${header("What Mastodon makes of the activities tstodon signs (server/own-activity-samples.ts), signed by tstodon with a key made for the run.")}
+  escapeLineSeparators(`${header("What Mastodon makes of the activities tstodon signs (server/own-activity-samples.ts), signed by tstodon with a key made for the run.")}
 /** Each sample activity, unsigned, as tstodon's builders made it. */
 export const OWN_ACTIVITIES: Readonly<Record<string, Readonly<Record<string, unknown>>>> = ${JSON.stringify(ownActivities.documents)};
 
@@ -321,7 +328,7 @@ export const MASTODON_READS: Readonly<
     }>
   >
 > = ${JSON.stringify(reference.own)};
-`,
+`),
 );
 console.log(
   "wrote server/jsonld-contexts.ts, server/ld-signature.fixture.ts and server/own-activity-signature.fixture.ts",
