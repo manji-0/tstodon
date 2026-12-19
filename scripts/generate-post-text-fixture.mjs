@@ -12,6 +12,7 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
+/** @param {string} relative */
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 
 /** The posts `post-text.test.ts` pins a length for. */
@@ -374,13 +375,15 @@ idnCases.push(
 
 // twitter-text's 4096 characters, counted in code points, with what
 // punycode adds to the host (`例え` is 9 longer as `xn--r8jz45g`).
-for (const [start, unit, most] of [
+/** @type {ReadonlyArray<readonly [start: string, unit: string, most: number]>} */
+const longest = [
   ["https://例え.jp/", "a", 4087],
   ["https://例え.jp/", "👍", 4087],
   ["https://example.com/", "👍", 4096],
   ["https://exam\u00adple.com/", "a", 4096],
   ["https://ｅｘａｍｐｌｅ.com/", "a", 4096],
-]) {
+];
+for (const [start, unit, most] of longest) {
   for (const length of [most, most + 1]) {
     idnCases.push(start + unit.repeat(length - Array.from(start).length));
   }
@@ -389,6 +392,7 @@ for (const [start, unit, most] of [
 // Each top-level domain with letters Ruby also reads from one character
 // (`ﬁ` for `fi`), spelled with it.
 const coreRequire = createRequire(path("../packages/core/package.json"));
+/** @type {ReadonlyArray<readonly [letters: string, character: string]>} */
 const lettersAsOne = [
   ["ffi", "ﬃ"],
   ["ffl", "ﬄ"],
@@ -433,13 +437,26 @@ const idnTlds = ["com", "com", "jp", "рф", "みんな", "مصر", "קום", "�
 
 // mulberry32, so the corpus is the same on every run.
 let seed = 6;
+/** @param {number} n */
 const random = (n) => {
   seed = (seed + 0x6d2b79f5) | 0;
   let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
   return ((t ^ (t >>> 14)) >>> 0) % n;
 };
-const pick = (list) => list[random(list.length)];
+/**
+ * @template T
+ * @param {ReadonlyArray<T>} list
+ * @returns {T}
+ */
+const pick = (list) => {
+  const item = list[random(list.length)];
+  if (item === undefined) {
+    throw new Error("pick from an empty list");
+  }
+  return item;
+};
+/** @param {number} most */
 const noise = (most) => Array.from({ length: random(most + 1) }, () => pick(tokens)).join("");
 const starts = ["https://", "https://", "http://", "gemini://", "xmpp:", "magnet:?", ""];
 const hosts = [
@@ -493,6 +510,7 @@ const ruby = spawnSync("ruby", [path("./post-text-reference.rb")], {
 if (ruby.status !== 0) {
   throw new Error("scripts/post-text-reference.rb failed");
 }
+/** @type {{ texts: ReadonlyArray<ReadonlyArray<unknown>>; domains: ReadonlyArray<string | null> }} */
 const results = JSON.parse(ruby.stdout);
 
 // tstodon differs from Mastodon by design in two ways, and such a text is
@@ -503,10 +521,21 @@ const byDesign = [
   /@[\w.-]+@[\p{L}\p{M}\p{Nd}\p{Pc}.-]+:\d/u,
   /[#＃][\p{M}\p{Nd}\p{Pc}]+https?:\/\//u,
 ];
-const rows = texts.flatMap((text, index) =>
-  byDesign.some((pattern) => pattern.test(text)) ? [] : [[text, ...results.texts[index]]],
-);
+const rows = texts.flatMap((text, index) => {
+  if (byDesign.some((pattern) => pattern.test(text))) {
+    return [];
+  }
+  const found = results.texts[index];
+  if (found === undefined) {
+    throw new Error(`scripts/post-text-reference.rb gave no result for text ${index}`);
+  }
+  return [[text, ...found]];
+});
 
+/**
+ * @param {string} file
+ * @param {ReadonlyArray<unknown>} list
+ */
 const write = (file, list) =>
   writeFileSync(
     path(`../packages/core/src/${file}`),

@@ -13,11 +13,21 @@ import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+/** @param {string} relative */
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const image = process.env.MASTODON_IMAGE ?? "ghcr.io/mastodon/mastodon:v4.7.6";
 const params = ';created=1618884473;keyid="test-key-rsa"';
 
-/** RFC 9421 B.2's test-request, with the fields section 2.1 uses. */
+/**
+ * A request's fields by name; a list is a field sent on several lines.
+ * @typedef {Readonly<Record<string, string | ReadonlyArray<string>>>} FieldLines
+ */
+/** @typedef {{ method: string; url: string; headers: FieldLines }} TestRequest */
+
+/**
+ * RFC 9421 B.2's test-request, with the fields section 2.1 uses.
+ * @type {TestRequest}
+ */
 const testRequest = {
   method: "POST",
   url: "https://example.com/foo?param=Value&Pet=dog",
@@ -29,6 +39,12 @@ const testRequest = {
   },
 };
 
+/**
+ * @param {TestRequest} request
+ * @param {string} name
+ * @param {string} components
+ * @param {FieldLines} [headers]
+ */
 const on = (request, name, components, headers = {}) => ({
   ...request,
   name,
@@ -40,6 +56,7 @@ const on = (request, name, components, headers = {}) => ({
 const sentDict = { "Example-Dict": " a=1,    b=2;x=1;y=2,   c=(a   b   c)" };
 /** Section 2.1.2's dictionary. */
 const memberDict = { "Example-Dict": " a=1, b=2;x=1;y=2, c=(a   b    c), d" };
+/** @param {string} url */
 const query = (url) => ({ method: "GET", url, headers: { Host: "www.example.com" } });
 const rfcQuery = query("https://www.example.com/path?param=value&foo=bar&baz=batman&qux=");
 const encodedQuery = query(
@@ -251,6 +268,7 @@ if (run.status !== 0) {
   process.stderr.write(run.stderr);
   process.exit(run.status ?? 1);
 }
+/** @type {{ cases: ReadonlyArray<{ name: string }>; multipleSignatures: unknown }} */
 const reference = JSON.parse(run.stdout.toString());
 const results = new Map(reference.cases.map((result) => [result.name, result]));
 

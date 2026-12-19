@@ -15,23 +15,40 @@ export const BACKUP_SUFFIX = ".sql.gz.age";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * @param {number} value
+ * @param {number} [width]
+ */
 const pad = (value, width = 2) => String(value).padStart(width, "0");
 
-/** `20261109T034312Z` for a date (UTC, second precision). */
+/**
+ * `20261109T034312Z` for a date (UTC, second precision).
+ * @param {Date} date
+ */
 export const backupStamp = (date) =>
   `${pad(date.getUTCFullYear(), 4)}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}` +
   `T${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`;
 
-/** The object key of the backup of `database` taken at `date`. */
+/**
+ * The object key of the backup of `database` taken at `date`.
+ * @param {string} prefix
+ * @param {string} database
+ * @param {Date} date
+ */
 export const backupKey = (prefix, database, date) =>
   `${prefix}${database}-${backupStamp(date)}${BACKUP_SUFFIX}`;
 
+/** @param {string} text */
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * When the backup under `key` was taken, or `undefined` when `key` is not a
  * backup of `database` under `prefix` (another file, another database, a
  * malformed or impossible stamp).
+ * @param {string} prefix
+ * @param {string} database
+ * @param {string} key
+ * @returns {Date | undefined}
  */
 export const parseBackupKey = (prefix, database, key) => {
   const pattern = new RegExp(
@@ -42,6 +59,16 @@ export const parseBackupKey = (prefix, database, key) => {
     return undefined;
   }
   const [year, month, day, hour, minute, second] = match.slice(1).map(Number);
+  if (
+    year === undefined ||
+    month === undefined ||
+    day === undefined ||
+    hour === undefined ||
+    minute === undefined ||
+    second === undefined
+  ) {
+    return undefined;
+  }
   const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
   // Date.UTC rolls 20261340 over into another month; refuse it instead.
   return backupStamp(date) === match.slice(1, 4).join("") + "T" + match.slice(4).join("") + "Z"
@@ -49,6 +76,7 @@ export const parseBackupKey = (prefix, database, key) => {
     : undefined;
 };
 
+/** @param {Date} date */
 const monthIndex = (date) => date.getUTCFullYear() * 12 + date.getUTCMonth();
 
 /**
@@ -59,19 +87,33 @@ const monthIndex = (date) => date.getUTCFullYear() * 12 + date.getUTCMonth();
  * - the newest `keepLatest` backups whatever their age, so a schedule that
  *   stopped running never prunes the last good copies away.
  * Keys that are not backups of `database` under `prefix` are never returned.
+ * @param {string[]} keys
+ * @param {{
+ *   prefix: string,
+ *   database: string,
+ *   now: Date,
+ *   keepDays?: number,
+ *   keepMonths?: number,
+ *   keepLatest?: number,
+ * }} options
+ * @returns {string[]}
  */
 export const selectPrunable = (
   keys,
   { prefix, database, now, keepDays = 35, keepMonths = 12, keepLatest = 7 },
 ) => {
   const backups = [...new Set(keys)]
-    .map((key) => ({ key, takenAt: parseBackupKey(prefix, database, key) }))
-    .filter((backup) => backup.takenAt !== undefined)
+    .flatMap((key) => {
+      const takenAt = parseBackupKey(prefix, database, key);
+      return takenAt === undefined ? [] : [{ key, takenAt }];
+    })
     .sort((a, b) => a.takenAt.getTime() - b.takenAt.getTime() || a.key.localeCompare(b.key));
+  /** @type {Set<string>} */
   const keep = new Set();
   for (const backup of backups.slice(Math.max(0, backups.length - keepLatest))) {
     keep.add(backup.key);
   }
+  /** @type {Set<number>} */
   const seenMonths = new Set();
   for (const backup of backups) {
     const month = monthIndex(backup.takenAt);
@@ -88,6 +130,10 @@ export const selectPrunable = (
   return backups.filter((backup) => !keep.has(backup.key)).map((backup) => backup.key);
 };
 
+/**
+ * @param {string} name
+ * @param {string} value
+ */
 const nonNegativeInteger = (name, value) => {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed < 0) {
@@ -96,6 +142,10 @@ const nonNegativeInteger = (name, value) => {
   return parsed;
 };
 
+/**
+ * @param {string} name
+ * @param {string | undefined} value
+ */
 const dateOption = (name, value) => {
   if (value === undefined) {
     return new Date();
@@ -108,6 +158,7 @@ const dateOption = (name, value) => {
 };
 
 const readStdin = async () => {
+  /** @type {Buffer[]} */
   const chunks = [];
   for await (const chunk of process.stdin) {
     chunks.push(chunk);
@@ -117,6 +168,7 @@ const readStdin = async () => {
 
 const DATABASE_NAME = /^[A-Za-z0-9_-]+$/;
 
+/** @param {string[]} argv */
 const main = async (argv) => {
   const { positionals, values } = parseArgs({
     args: argv,

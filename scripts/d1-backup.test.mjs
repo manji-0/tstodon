@@ -7,6 +7,7 @@ import { backupKey, parseBackupKey, selectPrunable } from "./d1-backup.mjs";
 const root = path.join(import.meta.dirname, "..");
 const script = path.join(import.meta.dirname, "d1-backup.mjs");
 const options = { prefix: "d1/", database: "tstodon" };
+/** @param {string} iso */
 const key = (iso) => backupKey("d1/", "tstodon", new Date(iso));
 
 describe("backup keys", () => {
@@ -39,6 +40,10 @@ describe("backup keys", () => {
 });
 
 describe("retention", () => {
+  /**
+   * @param {string} from
+   * @param {number} days
+   */
   const daily = (from, days) =>
     Array.from({ length: days }, (_, day) =>
       key(new Date(Date.parse(from) + day * 24 * 60 * 60 * 1000).toISOString()),
@@ -118,6 +123,10 @@ describe("retention", () => {
 });
 
 describe("command line", () => {
+  /**
+   * @param {string[]} args
+   * @param {string} [input]
+   */
   const run = (args, input = "") =>
     execFileSync(process.execPath, [script, ...args], { input, stdio: "pipe" });
 

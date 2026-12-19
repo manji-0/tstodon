@@ -9,6 +9,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { composeIdnaTables } from "../packages/core/src/idna-tables.compose.ts";
 
+/** @param {string} name */
 const path = (name) => fileURLToPath(new URL(`../packages/core/src/${name}`, import.meta.url));
 const rfc = path("idna-tables.rfc3454.txt");
 

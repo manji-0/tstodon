@@ -8,7 +8,10 @@ import { convertDump } from "./d1-dump-for-import.mjs";
 const VIRTUAL =
   "CREATE VIRTUAL TABLE status_search USING fts5(\n  text, tags, scope,\n  content = '''',\n  contentless_delete = 1\n)";
 
-/** A dump as the SQLite CLI's `.dump` writes one, around `schemaWrite`. */
+/**
+ * A dump as the SQLite CLI's `.dump` writes one, around `schemaWrite`.
+ * @param {string} schemaWrite
+ */
 const cliDump = (schemaWrite) => `PRAGMA foreign_keys=OFF;
 BEGIN TRANSACTION;
 CREATE TABLE statuses (id TEXT PRIMARY KEY, reblog_of_remote_id TEXT REFERENCES remote_statuses(id));
@@ -88,6 +91,7 @@ describe("the command", () => {
   symlinkSync(path.join(import.meta.dirname, "d1-dump-for-import.mjs"), linked);
   afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
+  /** @param {string} input */
   const run = (input) => spawnSync(process.execPath, [linked], { input, encoding: "utf8" });
 
   it("converts through a symlink under a path with a space", () => {

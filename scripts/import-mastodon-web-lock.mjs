@@ -38,20 +38,34 @@ const HOISTED = ["browserslist", "tesseract.js-core", "jsdom", "redux"];
 /** The workspace's own: Vite+ core and Vitest from the catalog. */
 const WORKSPACE_OWNED = ["vite", "vitest"];
 
+/**
+ * The fields of a package.json this script reads.
+ * @typedef {{
+ *   packageManager?: string;
+ *   dependencies?: Record<string, string>;
+ *   devDependencies?: Record<string, string>;
+ * }} PackageJson
+ */
+
+/** @param {string} file */
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
+/** @type {PackageJson} */
 const upstream = readJson(path.resolve(upstreamPackageJson));
+/** @type {PackageJson} */
 const worker = readJson(path.join(root, "packages", "worker", "package.json"));
 const upstreamNames = new Set([
   ...Object.keys(upstream.dependencies ?? {}),
   ...Object.keys(upstream.devDependencies ?? {}),
   ...HOISTED,
 ]);
+/** @param {Record<string, string>} [deps] */
 const frontend = (deps = {}) =>
   Object.fromEntries(
     Object.entries(deps).filter(
       ([name]) => upstreamNames.has(name) && !WORKSPACE_OWNED.includes(name),
     ),
   );
+/** @param {string} name */
 const catalog = (name) => {
   const entry = new RegExp(`^ {2}${name}: (.+)$`, "m").exec(
     readFileSync(path.join(root, "pnpm-workspace.yaml"), "utf8"),
@@ -59,6 +73,7 @@ const catalog = (name) => {
   if (!entry?.[1]) throw new Error(`pnpm-workspace.yaml has no catalog entry ${name}`);
   return entry[1].trim();
 };
+/** @type {PackageJson} */
 const rootPackage = readJson(path.join(root, "package.json"));
 const frontendPackage = {
   name: "mastodon-web-lock",
@@ -97,9 +112,38 @@ writeFileSync(
 execFileSync("pnpm", ["import"], { cwd: work, stdio: "inherit" });
 
 /**
+ * A project's dependency: a plain version, or `{specifier, version}`.
+ * @typedef {string | { specifier: string; version: string }} ProjectDependency
+ */
+/**
+ * A lockfile project: its dependency groups, among other fields.
+ * @typedef {Record<string, Record<string, ProjectDependency> | string | number | boolean>} Project
+ */
+/**
+ * A package entry, or one of its snapshots.
+ * @typedef {{
+ *   dependencies?: Record<string, string>;
+ *   optionalDependencies?: Record<string, string>;
+ *   peerDependencies?: Record<string, { version?: string }>;
+ * }} PackageVariant
+ */
+/** @typedef {PackageVariant & { optional?: boolean; snapshots?: PackageVariant[] }} PackageEntry */
+/**
+ * The fields of a lockfile document this script reads.
+ * @typedef {{
+ *   lockfileVersion: string;
+ *   projects: Record<string, Project>;
+ *   packages: Record<string, PackageEntry>;
+ *   settings?: { catalogs?: Record<string, Record<string, string>> };
+ * }} LockfileDocument
+ */
+
+/**
  * A v13 lockfile document. pnpm writes it as JSON with a trailing comma after
  * every entry (still YAML); dropping those commas leaves plain JSON. No
  * lockfile string holds a comma before a closing bracket.
+ * @param {string} text
+ * @returns {LockfileDocument}
  */
 const parseDocument = (text) => JSON.parse(text.replace(/,(\s*[}\]])/g, "$1"));
 
@@ -111,10 +155,12 @@ const prefix = split === -1 ? "" : lockText.slice(0, split + 5);
 const workspace = parseDocument(split === -1 ? lockText : lockText.slice(split + 5));
 const importedText = readFileSync(path.join(work, "pnpm-lock.yaml"), "utf8");
 const imported = parseDocument(importedText.slice(importedText.lastIndexOf("\n---\n") + 5));
-for (const [name, document] of [
+/** @type {ReadonlyArray<readonly [name: string, document: LockfileDocument]>} */
+const documents = [
   ["pnpm-lock.yaml", workspace],
   ["the imported lock", imported],
-]) {
+];
+for (const [name, document] of documents) {
   if (document.lockfileVersion !== "13.0") {
     throw new Error(`${name} is lockfile ${document.lockfileVersion}; set lockfile.format: v13`);
   }
@@ -130,7 +176,8 @@ for (const [group, deps] of Object.entries(workerProject)) {
   if (typeof deps !== "object") continue;
   for (const name of Object.keys(deps)) {
     if (!frontendNames.has(name)) continue;
-    const locked = frontendProject[group]?.[name];
+    const frontendDeps = frontendProject[group];
+    const locked = typeof frontendDeps === "object" ? frontendDeps[name] : undefined;
     if (locked === undefined) throw new Error(`pnpm import locked no ${group} ${name}`);
     deps[name] = locked;
   }
@@ -147,7 +194,11 @@ for (const [key, entry] of Object.entries(imported.packages)) {
   }
 }
 
-/** The package key a dependency resolves to, or undefined for a workspace link. */
+/**
+ * The package key a dependency resolves to, or undefined for a workspace link.
+ * @param {string} name
+ * @param {string} version
+ */
 const packageKey = (name, version) => {
   if (version.startsWith("link:") || version.startsWith("file:")) return undefined;
   if (version.startsWith("workspace:")) return undefined;
@@ -155,7 +206,12 @@ const packageKey = (name, version) => {
   // An alias (`emoji-mart-lazyload@3.0.1-j`) names the package itself.
   return /^(@[^/]+\/)?[^@]+@/.test(plain) ? plain : `${name}@${plain}`;
 };
-/** The version a project's dependency resolves to: a plain version, `{specifier, version}`, or a catalog entry. */
+/**
+ * The version a project's dependency resolves to: a plain version, `{specifier, version}`, or a catalog entry.
+ * @param {string} name
+ * @param {ProjectDependency} value
+ * @returns {string | undefined}
+ */
 const projectVersion = (name, value) => {
   if (typeof value === "object") return value.version;
   if (value.startsWith("catalog:")) {
@@ -164,15 +220,28 @@ const projectVersion = (name, value) => {
   }
   return value;
 };
-/** The package keys a package entry depends on, its peers in every snapshot included. */
+/**
+ * The dependency groups of a package entry, peers aside.
+ * @type {ReadonlyArray<"dependencies" | "optionalDependencies">}
+ */
+const DEPENDENCY_GROUPS = ["dependencies", "optionalDependencies"];
+/**
+ * The package keys a package entry depends on, its peers in every snapshot included.
+ * @param {PackageEntry} entry
+ */
 const dependenciesOf = (entry) => {
+  /** @type {string[]} */
   const keys = [];
+  /**
+   * @param {string} name
+   * @param {string | undefined} version
+   */
   const add = (name, version) => {
     const key = version === undefined ? undefined : packageKey(name, version);
     if (key) keys.push(key);
   };
   for (const variant of [entry, ...(entry.snapshots ?? [])]) {
-    for (const group of ["dependencies", "optionalDependencies"]) {
+    for (const group of DEPENDENCY_GROUPS) {
       for (const [name, version] of Object.entries(variant[group] ?? {})) add(name, version);
     }
     for (const [name, peer] of Object.entries(variant.peerDependencies ?? {})) {
@@ -183,6 +252,7 @@ const dependenciesOf = (entry) => {
 };
 
 // Keep what the projects reach; pnpm sorts each section by key.
+/** @type {Set<string>} */
 const reached = new Set();
 const queue = Object.values(workspace.projects).flatMap((project) =>
   Object.values(project)
@@ -197,12 +267,17 @@ const queue = Object.values(workspace.projects).flatMap((project) =>
 );
 while (queue.length > 0) {
   const key = queue.pop();
+  if (key === undefined) break;
   if (reached.has(key)) continue;
   reached.add(key);
   const entry = workspace.packages[key];
   if (!entry) throw new Error(`Lockfile has no package ${key}`);
   queue.push(...dependenciesOf(entry));
 }
+/**
+ * @param {string} a
+ * @param {string} b
+ */
 const compareKeys = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 workspace.packages = Object.fromEntries(
   Object.entries(workspace.packages)

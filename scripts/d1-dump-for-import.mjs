@@ -20,7 +20,10 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-/** How each virtual table of the schema is filled again (migration 0015). */
+/**
+ * How each virtual table of the schema is filled again (migration 0015).
+ * @type {Readonly<Record<string, string>>}
+ */
 const REBUILD = {
   status_search:
     "INSERT INTO status_search (rowid, text, tags, scope) SELECT id, text, tags, scope FROM status_search_rows;",
@@ -28,15 +31,20 @@ const REBUILD = {
 
 const SHADOW_SUFFIXES = ["data", "idx", "content", "docsize", "config"];
 
-/** The dump's statements, split at semicolons outside quotes, brackets and comments. */
+/**
+ * The dump's statements, split at semicolons outside quotes, brackets and comments.
+ * @param {string} sql
+ * @returns {Generator<string>}
+ */
 const statements = function* (sql) {
   let start = 0;
+  /** @type {string | undefined} */
   let quote;
   // A trigger's body, and a CASE anywhere, hold semicolons or an `END` of
   // their own: a statement ends at a semicolon outside every BEGIN and CASE.
   let depth = 0;
   for (let index = 0; index < sql.length; index += 1) {
-    const char = sql[index];
+    const char = sql.charAt(index);
     if (quote !== undefined) {
       if (char === quote) {
         quote = undefined;
@@ -44,7 +52,11 @@ const statements = function* (sql) {
       continue;
     }
     if (/[A-Za-z_]/.test(char) && !/[A-Za-z0-9_$]/.test(sql[index - 1] ?? "")) {
-      const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(index, index + 64))[0].toUpperCase();
+      const wordMatch = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(index, index + 64));
+      if (wordMatch === null) {
+        throw new Error(`no word at offset ${index}`);
+      }
+      const word = wordMatch[0].toUpperCase();
       if (word === "CASE") {
         depth += 1;
       } else if (word === "END") {
@@ -86,6 +98,7 @@ const statements = function* (sql) {
 /** An identifier as written: bare, or quoted with `"`, `'`, backticks or brackets. */
 const IDENTIFIER = String.raw`(?:"(?:[^"]|"")+"|'(?:[^']|'')+'|\x60(?:[^\x60]|\x60\x60)+\x60|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)`;
 
+/** @param {string} identifier */
 const unquote = (identifier) => {
   const first = identifier[0];
   if (first === "[") {
@@ -97,10 +110,16 @@ const unquote = (identifier) => {
   return identifier;
 };
 
-/** The SQL literals of a `VALUES (...)` list: quoted strings, numbers and NULL. */
+/**
+ * The SQL literals of a `VALUES (...)` list: quoted strings, numbers and NULL.
+ * @param {string} list
+ * @returns {(string | null)[] | undefined}
+ */
 const literals = (list) => {
+  /** @type {(string | null)[]} */
   const values = [];
   const pattern = /\s*(?:'((?:[^']|'')*)'|(-?\d+(?:\.\d+)?)|(NULL))\s*(,|$)/iy;
+  /** @type {RegExpExecArray | null} */
   let match;
   while (pattern.lastIndex < list.length && (match = pattern.exec(list)) !== null) {
     values.push(match[1] !== undefined ? match[1].replaceAll("''", "'") : (match[2] ?? null));
@@ -119,17 +138,20 @@ const SCHEMA_INSERT = new RegExp(
 /**
  * A `.dump` line that writes the schema table directly: the name and SQL of
  * the virtual table it restores, or why it is not one.
+ * @param {string} statement
  */
 const schemaInsert = (statement) => {
-  const match = SCHEMA_INSERT.exec(statement);
+  const [, table, columnList, valueList] = SCHEMA_INSERT.exec(statement) ?? [];
   if (
-    match === null ||
-    !["sqlite_schema", "sqlite_master"].includes(unquote(match[1]).toLowerCase())
+    table === undefined ||
+    columnList === undefined ||
+    valueList === undefined ||
+    !["sqlite_schema", "sqlite_master"].includes(unquote(table).toLowerCase())
   ) {
     return undefined;
   }
-  const columns = match[2].split(",").map((column) => unquote(column.trim()).toLowerCase());
-  const values = literals(match[3]);
+  const columns = columnList.split(",").map((column) => unquote(column.trim()).toLowerCase());
+  const values = literals(valueList);
   if (values === undefined || values.length !== columns.length) {
     return { error: "its values do not read" };
   }
@@ -153,6 +175,10 @@ const SHADOW_INSERT = new RegExp(String.raw`^INSERT\s+INTO\s+(${IDENTIFIER})`, "
 
 const IS_SCHEMA_WRITE = /^INSERT\s+INTO\s+(?:main\.)?["'`[]?sqlite_(schema|master)\b/i;
 
+/**
+ * @param {string} sql
+ * @returns {string}
+ */
 export const convertDump = (sql) => {
   const all = [...statements(sql)];
   const cliFormat = all.some(
@@ -163,6 +189,7 @@ export const convertDump = (sql) => {
     return sql;
   }
   // The virtual tables come first, so a shadow table is known wherever it is.
+  /** @type {Map<string, string>} */
   const virtualTables = new Map();
   for (const statement of all.filter((statement) => IS_SCHEMA_WRITE.test(statement))) {
     const insert = schemaInsert(statement);
@@ -184,15 +211,18 @@ export const convertDump = (sql) => {
       SHADOW_SUFFIXES.map((suffix) => `${name}_${suffix}`.toLowerCase()),
     ),
   );
+  /** @param {string} statement */
   const shadowName = (statement) => {
-    const match = SHADOW_CREATE.exec(statement) ?? SHADOW_INSERT.exec(statement);
-    const name = match === null ? undefined : unquote(match[1]).toLowerCase();
+    const [, written] = SHADOW_CREATE.exec(statement) ?? SHADOW_INSERT.exec(statement) ?? [];
+    const name = written === undefined ? undefined : unquote(written).toLowerCase();
     return name !== undefined && shadow.has(name) ? name : undefined;
   };
   // Every table is created before any row is written: D1 enforces foreign
   // keys during the import (`.dump` turns them off), and a row's parent table
   // may come later in the dump.
+  /** @type {string[]} */
   const tables = [];
+  /** @type {string[]} */
   const rest = [];
   let writableSchema = false;
   for (const statement of all) {
@@ -205,7 +235,14 @@ export const convertDump = (sql) => {
       continue;
     }
     if (IS_SCHEMA_WRITE.test(statement)) {
-      tables.push(virtualTables.get(schemaInsert(statement).name));
+      // The loop above threw unless every schema write restores a virtual table.
+      const insert = schemaInsert(statement);
+      const virtualTable =
+        insert === undefined || "error" in insert ? undefined : virtualTables.get(insert.name);
+      if (virtualTable === undefined) {
+        throw new Error(`unrecognised write to the schema table: ${statement.slice(0, 200)}`);
+      }
+      tables.push(virtualTable);
       continue;
     }
     if (shadowName(statement) !== undefined) {

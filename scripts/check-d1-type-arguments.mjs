@@ -16,10 +16,14 @@ const ROOTS = [
 const SKIPPED_DIRECTORIES = new Set(["generated", "node_modules"]);
 const TYPED_RESULT_CALL = /(?<!Promise)\.(all|first|raw)<[^()]*?>\s*\(/g;
 
+/**
+ * @param {string} directory
+ * @returns {Promise<string[]>}
+ */
 const sourceFiles = async (directory) => {
   const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
   const nested = await Promise.all(
-    entries.map((entry) => {
+    entries.map(async (entry) => {
       const full = path.join(directory, entry.name);
       if (entry.isDirectory()) {
         return SKIPPED_DIRECTORIES.has(entry.name) ? [] : sourceFiles(full);
@@ -30,6 +34,10 @@ const sourceFiles = async (directory) => {
   return nested.flat();
 };
 
+/**
+ * @param {string} text
+ * @param {number} index
+ */
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
 
 const findings = [];

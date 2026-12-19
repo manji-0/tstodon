@@ -15,7 +15,12 @@ const target = fileURLToPath(
 );
 const { patterns, fragments } = composePostTextPatterns();
 
-/** `source` as a string expression that names each of `names`' fragments where it holds one. */
+/**
+ * `source` as a string expression that names each of `names`' fragments where it holds one.
+ * @param {string} source
+ * @param {ReadonlyArray<keyof typeof fragments>} names
+ * @returns {string}
+ */
 const expression = (source, names) => {
   const [name, ...rest] = names;
   if (name === undefined) {

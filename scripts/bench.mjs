@@ -58,12 +58,37 @@ const code = await new Promise((resolve) => child.on("close", resolve));
 if (values.log) writeFileSync(values.log, output);
 
 const lines = output.split("\n").filter((line) => line.startsWith("BENCH_"));
+/**
+ * @typedef {{ seconds: number, shape: unknown }} Seed
+ * @typedef {{
+ *   label: string | undefined,
+ *   status: string | undefined,
+ *   runs: number,
+ *   p50: number,
+ *   p95: number,
+ *   statements: number,
+ *   rounds: number,
+ *   rowsRead: number,
+ *   rowsWritten: number,
+ *   deferred: number,
+ * }} Row
+ * @typedef {{ label: string | undefined, read: number, written: number, times: number, sql: string }} Top
+ * @typedef {{ label: string | undefined, sql: string | undefined, detail: string }} Plan
+ * @typedef {{
+ *   seed: Seed | undefined,
+ *   counts: Record<string, number>,
+ *   rows: Row[],
+ *   top: Top[],
+ *   plans: Plan[],
+ * }} BenchResult
+ */
+/** @type {BenchResult} */
 const result = { seed: undefined, counts: {}, rows: [], top: [], plans: [] };
 for (const line of lines) {
   const [kind, ...fields] = line.split("|");
   if (kind === "BENCH_SEED")
-    result.seed = { seconds: Number(fields[0]), shape: JSON.parse(fields[1]) };
-  if (kind === "BENCH_COUNT") result.counts[fields[0]] = Number(fields[1]);
+    result.seed = { seconds: Number(fields[0]), shape: JSON.parse(String(fields[1])) };
+  if (kind === "BENCH_COUNT") result.counts[String(fields[0])] = Number(fields[1]);
   if (kind === "BENCH_ROW") {
     const [label, status, runs, p50, p95, statements, rounds, rowsRead, rowsWritten, deferred] =
       fields;

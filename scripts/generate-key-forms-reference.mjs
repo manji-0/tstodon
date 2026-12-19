@@ -10,11 +10,13 @@ import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+/** @param {string} relative */
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 
 // U+2028 and U+2029 end a line in JavaScript, so a module that holds one raw
 // ends Vitest's `//# vitestSourceMap=` comment early (its `sourcesContent`
 // keeps the source as it is) and fails to load: write them as escapes.
+/** @param {string} text */
 const escapeLineSeparators = (text) =>
   text.replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 
@@ -26,6 +28,7 @@ const PUBLIC = `${AS}#Public`;
 const alice = "https://fep.example/users/alice";
 const verificationMethod = `${alice}#ed25519-key`;
 
+/** @param {string | ReadonlyArray<string | Readonly<Record<string, string>>>} context */
 const create = (context) => ({
   "@context": context,
   id: `${alice}/statuses/1/activity`,
@@ -205,7 +208,7 @@ if (run.status !== 0) {
   process.stderr.write(run.stderr);
   process.exit(run.status ?? 1);
 }
-const reference = JSON.parse(run.stdout);
+const reference = JSON.parse(run.stdout.toString());
 
 writeFileSync(
   path("../packages/worker/server/key-forms.fixture.ts"),
