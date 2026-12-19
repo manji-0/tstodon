@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 import { schemaResult } from "@tstodon/core";
 import { authHeaders } from "../test/auth-fixture";
-import { cacheLinkCard, processLinkCardJob } from "./link-card";
+import { cacheLinkCard, processLinkCardJob, remoteCardUrl } from "./link-card";
 import { processOutboxJob } from "./outbox-job";
 import { runOrQueue } from "./inline-job";
 import { unsignedFetch } from "./federated-fetch";
@@ -574,5 +574,26 @@ describe("link cards", () => {
     );
     expect(hops).toBe(6);
     expect(await statusCard(status.id)).toBeNull();
+  });
+});
+
+describe("the link a remote status's card is for", () => {
+  it.each([
+    [
+      "skips a mention and a hashtag, and reads the href's entities",
+      '<p><span class="h-card"><a href="https://r.example/@bob" class="u-url mention">@<span>bob</span></a></span> ' +
+        '<a href="https://r.example/tags/x" class="mention hashtag">#<span>x</span></a> ' +
+        '<a href="https://news.example/a?b=1&amp;c=2" rel="nofollow noopener" target="_blank">news</a></p>',
+      "https://news.example/a?b=1&c=2",
+    ],
+    [
+      "skips a quote post's quote-inline link",
+      '<p class="quote-inline">RE: <a href="https://r.example/@x/1">https://r.example/@x/1</a></p><p>see <a href="https://news.example/b">b</a></p>',
+      "https://news.example/b",
+    ],
+    ["finds none in links it skips", '<p><a href="https://r.example/tags/y" rel="tag">#y</a></p>', undefined],
+    ["finds none in a URL that is not a link", "<p>https://news.example/plain</p>", undefined],
+  ])("%s", (_, html, url) => {
+    expect(remoteCardUrl(html)).toBe(url);
   });
 });
