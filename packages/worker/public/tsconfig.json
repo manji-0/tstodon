@@ -1,0 +1,12 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2025", "DOM"],
+    "types": [],
+    "allowJs": true,
+    "checkJs": true
+  },
+  // `embed.js` is upstream's, kept as Mastodon ships it (see
+  // `src/UPSTREAM.md`).
+  "include": ["page-refresh.js", "sign-out.js"]
+}
