@@ -2,10 +2,10 @@ import { defineConfig, devices } from "@playwright/test";
 import { checkoutId, checkoutPrefix } from "./checkout.mjs";
 
 /**
- * Browser e2e: Mastodon's web UI against the Worker in Void's dev server,
- * which serves the built UI (`packages/worker/dist/client`). Run with
- * `pnpm e2e:web`, which migrates the database (database.mjs) and builds
- * first.
+ * Browser e2e: Mastodon's web UI against the built Worker in workerd
+ * (`wrangler dev`, serve.mjs), with the built UI (`packages/worker/dist/client`).
+ * Run with `pnpm e2e:web`, which migrates the database (database.mjs) and
+ * builds with e2e/web.wrangler.jsonc first.
  */
 export default defineConfig({
   testDir: ".",
@@ -35,13 +35,11 @@ export default defineConfig({
       // This checkout's servers only (checkout.mjs): with another checkout's
       // e2e on these ports, this run fails to start rather than use them.
       url: `http://localhost:8793${checkoutPrefix}/healthz`,
-      // The budget was 180 s while serve.mjs also applied the migrations; they
-      // now run before Playwright starts (database.mjs). On a 4-CPU machine the
-      // server answered in 17 to 33 s with a warm Vite cache (load average 6 to
-      // 11) and 45 to 86 s with a cold one (fresh clone or dependency change,
-      // load average 8 to 16). 150 s leaves room for the slowest of those, not
-      // for the migrations as well.
-      timeout: 150_000,
+      // The built Worker answers in about 1 s (Void's dev server, which bundled
+      // the Worker on start, took 14 to 86 s). The budget is for serve.mjs
+      // migrating a database itself, about a minute, when `playwright test`
+      // runs without database.mjs first.
+      timeout: 120_000,
       reuseExistingServer: false,
       stdout: "ignore",
       stderr: "pipe",

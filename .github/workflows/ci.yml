@@ -79,7 +79,7 @@ jobs:
         run: vp exec wrangler deploy --dry-run --config dist/ssr/wrangler.json
 
   # Browser e2e (e2e/web, docs/getting-started/e2e-web.md): Mastodon's web UI
-  # against the Worker in Void's dev server. A separate job so a slow or
+  # against the built Worker in workerd. A separate job so a slow or
   # broken browser setup does not hold up the checks above.
   e2e-web:
     name: e2e-web
