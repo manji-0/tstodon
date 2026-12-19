@@ -76,6 +76,28 @@ const account = async (email: string): Promise<{ id: string; username: string }>
 const accountId = async (email: string): Promise<string> => (await account(email)).id;
 
 describe("quote posts", () => {
+  it("keeps the inline link when a quote post's text is edited, unless the text links the quoted status", async () => {
+    const author = "quote-edit-author@example.com";
+    const quoter = "quote-edit-quoter@example.com";
+    const original = await create(author, { status: "words to quote" });
+    const quoting = await create(quoter, { status: "first take", quoted_status_id: original.id });
+    const inline = /^<p class="quote-inline">RE: <a href="([^"]+)">/.exec(quoting.content);
+    expect(inline).not.toBeNull();
+    const quotedUrl = inline?.[1] ?? "";
+
+    const edit = async (status: string) =>
+      json(`/api/v1/statuses/${quoting.id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", ...(await auth(quoter)) },
+        body: JSON.stringify({ status }),
+      });
+    const edited = read(StatusSchema, (await edit("second take")).body);
+    expect(edited.content).toBe(`${inline?.[0]}${quotedUrl}</a></p><p>second take</p>`);
+
+    const linking = read(StatusSchema, (await edit(`see ${quotedUrl}`)).body);
+    expect(linking.content).not.toContain("quote-inline");
+  });
+
   it("creates an accepted quote with the inline link and counts it", async () => {
     const author = "quote-author@example.com";
     const quoter = "quote-quoter@example.com";
