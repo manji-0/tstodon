@@ -14,6 +14,16 @@ describe("sanitizeRemoteHtml", () => {
     );
   });
 
+  it("keeps a quote post's `quote-inline` paragraph, which the web UI hides beside the quote", () => {
+    expect(
+      sanitizeRemoteHtml(
+        '<p class="quote-inline other" style="x">RE: <a href="https://a.example/@x/1">https://a.example/@x/1</a></p><p class="lead">look</p>',
+      ),
+    ).toBe(
+      '<p class="quote-inline">RE: <a href="https://a.example/@x/1" rel="nofollow noopener" target="_blank">https://a.example/@x/1</a></p><p>look</p>',
+    );
+  });
+
   it("makes a heading a paragraph of strong text, as Mastodon's MASTODON_STRICT", () => {
     expect(sanitizeRemoteHtml("<h2>Title</h2>\n\n<h6 id=x>small</h6><p>body</p>")).toBe(
       "<p><strong>Title</strong></p>\n\n<p><strong>small</strong></p><p>body</p>",
