@@ -194,6 +194,41 @@ describe("a remote note's mentions", () => {
     );
     expect(status.mentions.map((mention) => mention.url)).toEqual(crowd);
   });
+
+  it.each([
+    ["one tag object whose type is a list", (href: string) => ({ type: ["Mention"], href })],
+    [
+      "a list that holds tags it cannot read",
+      (href: string) => ["#loose", { type: "Mention", href: null }, { type: "Mention", href }],
+    ],
+  ])("are read from %s, as Mastodon's `as_array`", async (shape, tag) => {
+    const slug = shape.split(" ").length;
+    const email = `rsm-shape-${slug}@example.com`;
+    const mentioned = await signedInAccount(email);
+    const localActorUri = `https://example.com/users/${mentioned.username}`;
+    const author = await remoteActor(`rsmshape${slug}`, "mentions.example");
+    const noteUri = `https://mentions.example/notes/rsm-shape-${slug}`;
+    expect(
+      await author.send({
+        id: `${noteUri}/create`,
+        type: "Create",
+        object: {
+          id: noteUri,
+          type: "Note",
+          attributedTo: author.actorUri,
+          content: "<p>hello you</p>",
+          published: new Date().toISOString(),
+          to: [PUBLIC],
+          cc: [localActorUri],
+          tag: tag(localActorUri),
+        },
+      }),
+    ).toBe(202);
+    const id = await storedId(noteUri);
+    const status = expectContract(ApiStatus, await call(email, `/api/v1/statuses/${id}`));
+    expect(status.mentions.map((mention) => mention.id)).toEqual([mentioned.id]);
+    expect(await mentionNotified(email, id)).toBe(true);
+  });
 });
 
 const mentionNotified = async (email: string, statusId: string): Promise<boolean> =>
