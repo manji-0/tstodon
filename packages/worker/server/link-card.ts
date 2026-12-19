@@ -6,8 +6,8 @@ import { afterResponse } from "./after-response";
 import { nowIso } from "./clock";
 import { jsonStringArray, runD1, type RepositoryError } from "./d1";
 import { checkFederatedHost } from "./federated-fetch";
-import { decodeHtmlEntities } from "./html";
-import { httpUrl } from "./sanitize-html";
+import { decodeHtmlEntities, htmlToText } from "./html";
+import { httpUrl, sanitizeRemoteHtml } from "./sanitize-html";
 import type { OutboxJob } from "@tstodon/domain";
 import {
   findLinkCard as findLinkCardSql,
@@ -116,27 +116,29 @@ const attributeOf = (attributes: string, name: string): string =>
   decodeHtmlEntities(new RegExp(`\\s${name}="([^"]*)"`, "i").exec(attributes)?.[1] ?? "");
 
 /**
- * The link a remote status's card is for, from its sanitized HTML, as
+ * The link a remote status's card is for, from its HTML as received, as
  * Mastodon's `FetchLinkCardService#parse_urls`: the first `<a>` that is no
- * hashtag or mention. Mastodon reads those from `rel="tag"` and the `u-url`
- * and `h-card` classes; the sanitizer rewrites `rel`, so the `mention` and
- * `hashtag` classes count too. The link of a quote post's `quote-inline`
- * paragraph is the quoted post's, not a card's (Mastodon makes none for a
- * quote post). A URL that is not a link is not read.
+ * hashtag or mention. The HTML is read as `sanitizeRemoteHtml` writes it, so
+ * every attribute is double-quoted and a comment is gone. Mastodon reads a
+ * hashtag or mention from `rel="tag"` and the `u-url` and `h-card` classes;
+ * the sanitizer rewrites `rel`, so here the `mention` and `hashtag` classes
+ * stand for it. The link of a quote post's `quote-inline` paragraph is the
+ * quoted post's, not a card's. Past what Mastodon reads, a URL in the text
+ * that is not a link is read when no link is, as before links were read.
  */
 export const remoteCardUrl = (html: string): string | undefined => {
-  const body = html.replace(/<p class="quote-inline">[\s\S]*?<\/p>/g, "");
+  const body = sanitizeRemoteHtml(html).replace(/<p class="quote-inline">[\s\S]*?<\/p>/g, "");
   for (const match of body.matchAll(ANCHOR)) {
     const attributes = match[1] ?? "";
-    const skipped =
-      /(?:^|\s)tag(?:\s|$)/i.test(attributeOf(attributes, "rel")) ||
-      /(?:^|\s)(?:u-url|h-card|mention|hashtag)(?:\s|$)/.test(attributeOf(attributes, "class"));
+    const skipped = /(?:^|\s)(?:u-url|h-card|mention|hashtag)(?:\s|$)/.test(
+      attributeOf(attributes, "class"),
+    );
     const url = skipped ? undefined : httpUrl(attributeOf(attributes, "href"));
     if (url !== undefined) {
       return new URL(url).toString();
     }
   }
-  return undefined;
+  return extractFirstUrl(htmlToText(body.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, " ")));
 };
 
 /** The first http(s) link in the text, without trailing punctuation. */

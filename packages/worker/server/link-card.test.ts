@@ -593,10 +593,20 @@ describe("the link a remote status's card is for", () => {
     ],
     [
       "finds none in links it skips",
-      '<p><a href="https://r.example/tags/y" rel="tag">#y</a></p>',
+      '<p><a href="https://r.example/tags/y" class="hashtag" rel="tag">#y</a></p>',
       undefined,
     ],
-    ["finds none in a URL that is not a link", "<p>https://news.example/plain</p>", undefined],
+    [
+      "falls back on a URL that is not a link, outside the links it skips",
+      '<p><a href="https://r.example/@bob" class="u-url mention">@bob https://r.example/@bob</a> https://news.example/plain</p>',
+      "https://news.example/plain",
+    ],
+    [
+      "reads attributes however the remote server quotes them, and no link in a comment",
+      '<p><!-- <a href="https://hidden.example/"> --><a href="https://pl.example/users/bob" class=\'u-url mention\'>@bob</a> ' +
+        "<a href='https://news.example/c'>c</a></p>",
+      "https://news.example/c",
+    ],
   ])("%s", (_, html, url) => {
     expect(remoteCardUrl(html)).toBe(url);
   });
