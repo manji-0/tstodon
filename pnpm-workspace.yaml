@@ -28,11 +28,11 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - oxlint
   - oxfmt
-  - oxlint-tsgolint
+  - tsrs
   - typescript
   - "@oxlint/*"
   - "@oxfmt/*"
-  - "@oxlint-tsgolint/*"
+  - "@tsrs/*"
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
   vitest: 5.1.2
@@ -40,6 +40,9 @@ catalog:
 overrides:
   vite@*: "catalog:"
   vitest@*: "catalog:"
+  # Vite+ 1.10 pins tsrs 7.1.0-rc.1 for Oxlint's type-aware rules and type
+  # check; use the stable release `pnpm typecheck:web` runs too.
+  tsrs@*: 7.1.0
   # Security fixes for transitive dependencies, so that CI's
   # `pnpm audit --prod --audit-level=high` passes. Each lifts a vulnerable
   # range to the first fixed release; drop an entry once its parent requires
