@@ -334,15 +334,18 @@ const editNote = async (
   if (pollRevision.isErr()) {
     return err(pollRevision.error);
   }
+  // A revision without text needs to know whether the note quotes a status;
+  // one with text only renders the quote's inline link, and keeps the stored
+  // one when the quote does not read.
   const quote = await findQuoteByQuoting(env.DB, StatusTarget.local(existing.id));
-  if (quote.isErr()) {
+  if (quote.isErr() && (body.status ?? "").trim().length === 0) {
     return err(ApiRefusal.repository(quote.error.message));
   }
   const content = StatusRevision.content(
     {
       spoilerText: existing.spoilerText,
       language: existing.language,
-      quotes: quote.value !== undefined,
+      quotes: quote.isOk() && quote.value !== undefined,
     },
     {
       text: body.status,
@@ -380,8 +383,9 @@ const editNote = async (
   if (mentioned.isErr()) {
     return err(ApiRefusal.repository(mentioned.error.message));
   }
-  const quoteInline =
-    quote.value === undefined
+  const quoteInline = quote.isErr()
+    ? (/^<p class="quote-inline">.*?<\/p>/.exec(existing.contentHtml)?.[0] ?? null)
+    : quote.value === undefined
       ? null
       : await quoteInlineOf(env.DB, identity, quote.value.quoted, draft.value.text);
   const revised = LocalStatus.revise(
