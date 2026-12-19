@@ -65,8 +65,18 @@ test.describe("Mastodon web UI", () => {
     await signUp(page, person("keeper"));
     await post(page, "worth keeping");
     const kept = status(page, "worth keeping");
-    await kept.getByRole("button", { name: "Favorite" }).click();
-    await kept.getByRole("button", { name: "Bookmark" }).click();
+    // The buttons turn before the request goes out, and leaving the page
+    // cancels a request still pending: wait for the server's answers.
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === "POST" && r.url().endsWith("/favourite"),
+      ),
+      kept.getByRole("button", { name: "Favorite" }).click(),
+    ]);
+    await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/bookmark")),
+      kept.getByRole("button", { name: "Bookmark" }).click(),
+    ]);
 
     await page.goto("/favourites");
     await expect(status(page, "worth keeping")).toBeVisible();
