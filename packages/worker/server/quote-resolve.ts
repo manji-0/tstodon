@@ -2,6 +2,7 @@ import {
   InstanceIdentity,
   type LocalStatus,
   QuoteInteractionPolicy,
+  type QuotedTargetValue,
   type RemoteStatusValue,
   StatusId,
   StatusTarget,
@@ -62,6 +63,38 @@ const quoteInlineHtml = (url: string, text: string): string | null =>
   url.length > 0 && !text.includes(url)
     ? `<p class="quote-inline">RE: <a href="${escapeHtml(url)}">${escapeHtml(url)}</a></p>`
     : null;
+
+/** Where a local status is, as the `quote-inline` paragraph links it. */
+const localStatusUrl = (identity: InstanceIdentity, username: string, statusId: string): string =>
+  `${InstanceIdentity.actorUrl(identity, username)}/statuses/${statusId}`;
+
+/**
+ * The `quote-inline` paragraph of a note that quotes `quoted`, for revised
+ * `text`: Mastodon renders it from the quote whenever it formats the text, so
+ * an edit keeps it, and drops it once the text links the quoted status.
+ */
+export const quoteInlineOf = async (
+  db: D1Database,
+  identity: InstanceIdentity,
+  quoted: QuotedTargetValue,
+  text: string,
+): Promise<string | null> => {
+  if (quoted.kind === "Unresolved") {
+    return quoteInlineHtml(quoted.uri, text);
+  }
+  if (quoted.kind === "RemoteStatus") {
+    const status = await findRemoteStatusById(db, quoted.statusId);
+    return status.isOk() && status.value
+      ? quoteInlineHtml(status.value.url ?? status.value.objectUri, text)
+      : null;
+  }
+  const status = await findStatusById(db, quoted.statusId);
+  const author =
+    status.isOk() && status.value ? await findAccountById(db, status.value.accountId) : undefined;
+  return author?.isOk() && author.value && status.isOk() && status.value
+    ? quoteInlineHtml(localStatusUrl(identity, author.value.username, status.value.id), text)
+    : null;
+};
 
 /** The status `id` names, a boost unwrapped to what it boosts, as Mastodon quotes it. */
 const findQuotable = async (
@@ -178,7 +211,7 @@ const resolveLocalQuote = async (
   }
   const url =
     targetAuthor.isOk() && targetAuthor.value
-      ? `${InstanceIdentity.actorUrl(identity, targetAuthor.value.username)}/statuses/${target.id}`
+      ? localStatusUrl(identity, targetAuthor.value.username, target.id)
       : "";
   return ok({
     quote: {

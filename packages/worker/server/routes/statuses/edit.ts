@@ -80,7 +80,7 @@ import { checkAttachableMedia, parsePollRequest } from "./create";
 import { startLinkCard } from "../../link-card";
 import { linkTaggedCollections } from "../../tagged-collections";
 import { draftRefusal } from "./status-limits";
-import { visibilityIsPublic } from "../../quote-resolve";
+import { quoteInlineOf, visibilityIsPublic } from "../../quote-resolve";
 import { ApiRefusal } from "../api-refusal";
 import type { MediaAttribute } from "../../status-body-schema";
 
@@ -334,11 +334,7 @@ const editNote = async (
   if (pollRevision.isErr()) {
     return err(pollRevision.error);
   }
-  // Only a revision without text asks whether the note quotes a status.
-  const quote =
-    (body.status ?? "").trim().length === 0
-      ? await findQuoteByQuoting(env.DB, StatusTarget.local(existing.id))
-      : ok(undefined);
+  const quote = await findQuoteByQuoting(env.DB, StatusTarget.local(existing.id));
   if (quote.isErr()) {
     return err(ApiRefusal.repository(quote.error.message));
   }
@@ -384,13 +380,18 @@ const editNote = async (
   if (mentioned.isErr()) {
     return err(ApiRefusal.repository(mentioned.error.message));
   }
+  const quoteInline =
+    quote.value === undefined
+      ? null
+      : await quoteInlineOf(env.DB, identity, quote.value.quoted, draft.value.text);
   const revised = LocalStatus.revise(
     existing,
     draft.value,
-    formatPostText(draft.value.text, {
-      identity,
-      mentions: mentionLinks(identity, mentioned.value),
-    }),
+    (quoteInline ?? "") +
+      formatPostText(draft.value.text, {
+        identity,
+        mentions: mentionLinks(identity, mentioned.value),
+      }),
   );
   const mediaChanges = await mediaAttributeChanges(
     env.DB,
