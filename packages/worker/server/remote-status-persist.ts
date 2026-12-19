@@ -80,10 +80,10 @@ import { stringList } from "./form-values";
 import { type EmbeddedQuoted, type RemoteQuoteContext, syncRemoteQuote } from "./remote-quote";
 import { announceRemoteQuoteChange } from "./remote-quote-announce";
 
-const MentionTagsSchema = z.object({
-  tag: z
-    .array(z.object({ type: z.string().optional(), href: z.string().optional() }).passthrough())
-    .optional(),
+const TaggedSchema = z.object({ tag: z.unknown().optional() });
+const MentionTagSchema = z.object({
+  type: z.union([z.string(), z.array(z.unknown())]),
+  href: z.string(),
 });
 
 /**
@@ -107,12 +107,26 @@ export const INLINE_NOTE_RECIPIENTS = 8;
  */
 export const NOTIFYING_FOLLOWER_PAGE_SIZE = 50;
 
-/** The `href` of each `Mention` tag of a note document, each once. */
+/**
+ * The `href` of each `Mention` tag of a note document, each once, as
+ * Mastodon's `process_tags` reads them: `tag` may be one object, `type` a
+ * list that includes `Mention`, and a tag it cannot read is skipped alone.
+ */
 const mentionHrefs = (raw: unknown): string[] => {
-  const tags = schemaResult(MentionTagsSchema)(raw);
-  const hrefs = (tags.isOk() ? (tags.value.tag ?? []) : []).flatMap((entry) =>
-    entry.type === "Mention" && entry.href ? [entry.href] : [],
-  );
+  const tagged = schemaResult(TaggedSchema)(raw);
+  const tag = tagged.isOk() ? tagged.value.tag : undefined;
+  const entries: ReadonlyArray<unknown> = Array.isArray(tag) ? tag : [tag];
+  const hrefs = entries.flatMap((entry) => {
+    const mention = schemaResult(MentionTagSchema)(entry);
+    if (mention.isErr()) {
+      return [];
+    }
+    const { type, href } = mention.value;
+    return (typeof type === "string" ? type === "Mention" : type.includes("Mention")) &&
+      href.length > 0
+      ? [href]
+      : [];
+  });
   return [...new Set(hrefs)];
 };
 
