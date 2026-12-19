@@ -33,7 +33,7 @@ import { deferStatusActivity } from "./pending-status-federation";
 import { mentionedPost, notifyAccount } from "./notify";
 import { schedulePollEnd } from "./poll-expiry";
 import { insertPoll } from "./poll-store";
-import { startLinkCard } from "./link-card";
+import { extractFirstUrl, startLinkCard } from "./link-card";
 import { linkTaggedCollections } from "./tagged-collections";
 import type { MediaAttribute } from "./status-body-schema";
 import { notifyLocalNoteFollowers } from "./local-note-follower-notifications";
@@ -278,7 +278,7 @@ export const publishLocalNote = async (
     }
     await schedulePollEnd(env, { kind: "LocalPoll", pollId: poll.value }, expiresAt);
   }
-  startLinkCard(env, "Status", note.id, note.text);
+  startLinkCard(env, "Status", note.id, extractFirstUrl(note.text));
   const linked = await linkTaggedCollections(env, identity, note, "Posted");
   if (linked.isErr()) {
     return err(linked.error);

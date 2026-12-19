@@ -7,6 +7,7 @@ import { nowIso } from "./clock";
 import { jsonStringArray, runD1, type RepositoryError } from "./d1";
 import { checkFederatedHost } from "./federated-fetch";
 import { decodeHtmlEntities } from "./html";
+import { httpUrl } from "./sanitize-html";
 import type { OutboxJob } from "@tstodon/domain";
 import {
   findLinkCard as findLinkCardSql,
@@ -108,6 +109,34 @@ export const normalizeLinkUrl = (raw: string): string | undefined => {
   } catch {
     return undefined;
   }
+};
+
+const ANCHOR = /<a\b([^>]*)>/gi;
+const attributeOf = (attributes: string, name: string): string =>
+  decodeHtmlEntities(new RegExp(`\\s${name}="([^"]*)"`, "i").exec(attributes)?.[1] ?? "");
+
+/**
+ * The link a remote status's card is for, from its sanitized HTML, as
+ * Mastodon's `FetchLinkCardService#parse_urls`: the first `<a>` that is no
+ * hashtag or mention. Mastodon reads those from `rel="tag"` and the `u-url`
+ * and `h-card` classes; the sanitizer rewrites `rel`, so the `mention` and
+ * `hashtag` classes count too. The link of a quote post's `quote-inline`
+ * paragraph is the quoted post's, not a card's (Mastodon makes none for a
+ * quote post). A URL that is not a link is not read.
+ */
+export const remoteCardUrl = (html: string): string | undefined => {
+  const body = html.replace(/<p class="quote-inline">[\s\S]*?<\/p>/g, "");
+  for (const match of body.matchAll(ANCHOR)) {
+    const attributes = match[1] ?? "";
+    const skipped =
+      /(?:^|\s)tag(?:\s|$)/i.test(attributeOf(attributes, "rel")) ||
+      /(?:^|\s)(?:u-url|h-card|mention|hashtag)(?:\s|$)/.test(attributeOf(attributes, "class"));
+    const url = skipped ? undefined : httpUrl(attributeOf(attributes, "href"));
+    if (url !== undefined) {
+      return new URL(url).toString();
+    }
+  }
+  return undefined;
 };
 
 /** The first http(s) link in the text, without trailing punctuation. */
@@ -402,18 +431,16 @@ export const refreshStaleLinkCards = async (env: Env): Promise<void> => {
 };
 
 /**
- * Unfurl the first link of a stored status (or remote status), or `cardUrl`
- * when the status names its card's URL, once the response is ready, never on
- * the request path; the queue retries it only after a transient failure.
+ * Unfurl `url`, the link a stored status (or remote status) has a card for,
+ * once the response is ready, never on the request path; the queue retries
+ * it only after a transient failure. No `url`, no card.
  */
 export const startLinkCard = (
   env: Env,
   target: "Status" | "RemoteStatus",
   id: string,
-  text: string,
-  cardUrl?: string,
+  url: string | undefined,
 ): void => {
-  const url = cardUrl ?? extractFirstUrl(text);
   if (!url) {
     return;
   }

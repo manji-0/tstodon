@@ -591,7 +591,11 @@ describe("the link a remote status's card is for", () => {
       '<p class="quote-inline">RE: <a href="https://r.example/@x/1">https://r.example/@x/1</a></p><p>see <a href="https://news.example/b">b</a></p>',
       "https://news.example/b",
     ],
-    ["finds none in links it skips", '<p><a href="https://r.example/tags/y" rel="tag">#y</a></p>', undefined],
+    [
+      "finds none in links it skips",
+      '<p><a href="https://r.example/tags/y" rel="tag">#y</a></p>',
+      undefined,
+    ],
     ["finds none in a URL that is not a link", "<p>https://news.example/plain</p>", undefined],
   ])("%s", (_, html, url) => {
     expect(remoteCardUrl(html)).toBe(url);

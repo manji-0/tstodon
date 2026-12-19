@@ -28,7 +28,7 @@ import { findRemoteActorByUri, findRemoteActorsByUris } from "./remote-actor-sto
 import type { IdClock } from "./ids";
 import { noteReplyTo, parseLocalActorUsername, parseLocalStatusId } from "./activitypub";
 import { findAccountsByUsernames } from "./account-store";
-import { startLinkCard } from "./link-card";
+import { remoteCardUrl, startLinkCard } from "./link-card";
 import { mentionedPost, notifyFromRemoteOnce } from "./notify";
 import { startHomeFanOut } from "./home-fan-out";
 import { startPublicFanOut } from "./public-fan-out";
@@ -893,7 +893,12 @@ const writeLateSteps = async (
     return err(quote.error);
   }
   // Preview cards are built off the request path like for local posts.
-  startLinkCard(env, "RemoteStatus", status.id, status.contentHtml, noteCardUrl(raw));
+  startLinkCard(
+    env,
+    "RemoteStatus",
+    status.id,
+    noteCardUrl(raw) ?? remoteCardUrl(status.contentHtml),
+  );
   const tagged = await syncRemoteTaggedCollections(
     env,
     identity,
