@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { dropAccessLogin, expect, signIn, signUp, test } from "./fixtures";
+import { dropAccessLogin, expect, followFromProfile, signIn, signUp, test } from "./fixtures";
 
 /**
  * Basic operations in Mastodon's web UI against this server: visiting signed
@@ -96,8 +96,7 @@ test.describe("Mastodon web UI", () => {
 
     await signUp(page, reader);
     await page.goto(`/@${author}`);
-    await page.getByRole("button", { name: "Follow", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Unfollow" })).toBeVisible();
+    await followFromProfile(page);
 
     // The author's next post reaches the reader's home timeline.
     await post(authorPage, "fresh news for followers");

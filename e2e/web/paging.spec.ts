@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, signUp, test } from "./fixtures";
+import { expect, followFromProfile, signUp, test } from "./fixtures";
 
 /**
  * Lists the web UI pages through by the `Link` header's `next` URL: scrolling
@@ -57,8 +57,7 @@ test.describe("paging in the web UI", () => {
     // A private mention from someone the recipient does not follow is held as
     // a notification request, out of the conversations until accepted.
     await page.goto(`/@${sender}`);
-    await page.getByRole("button", { name: "Follow", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Unfollow" })).toBeVisible();
+    await followFromProfile(page);
     // 25 conversations: one more page after the first 20.
     await postStatuses(senderPage, 25, (n) => ({
       status: `@${recipient} ${marker("paged", n)}`,

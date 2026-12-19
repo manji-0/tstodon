@@ -51,6 +51,23 @@ export const dropAccessLogin = async (page: Page): Promise<void> => {
   await page.context().clearCookies({ name: ACCESS_COOKIE });
 };
 
+/**
+ * Follow the account whose profile `page` shows. The button turns before the
+ * request goes out, and leaving the page cancels a request still pending, so
+ * this waits for the server's answer: until then the follow does not exist.
+ */
+export const followFromProfile = async (page: Page): Promise<void> => {
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        /\/api\/v1\/accounts\/[^/]+\/follow$/.test(new URL(response.url()).pathname),
+    ),
+    page.getByRole("button", { name: "Follow", exact: true }).click(),
+  ]);
+  await expect(page.getByRole("button", { name: "Unfollow" })).toBeVisible();
+};
+
 /** Problems the UI reports: uncaught errors, failed API calls and content security policy refusals. */
 const watchForErrors = (page: Page, problems: string[]): void => {
   page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));

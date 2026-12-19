@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, signUp, test } from "./fixtures";
+import { expect, followFromProfile, signUp, test } from "./fixtures";
 
 /**
  * The streaming socket in Mastodon's web UI: what shows up on a page that is
@@ -60,8 +60,7 @@ test.describe("live streams in the web UI", () => {
     // A private mention from someone the recipient does not follow is held as
     // a notification request, and joins the conversations only once accepted.
     await page.goto(`/@${sender}`);
-    await page.getByRole("button", { name: "Follow", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Unfollow" })).toBeVisible();
+    await followFromProfile(page);
 
     await page.goto("/conversations");
     await expect(page.getByText("You don't have any private mentions yet.")).toBeVisible();
@@ -98,8 +97,7 @@ test.describe("live streams in the web UI", () => {
     await post(authorPage, "an early post to favourite");
 
     await page.goto(`/@${author}`);
-    await page.getByRole("button", { name: "Follow", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Unfollow" })).toBeVisible();
+    await followFromProfile(page);
 
     // Home is open; the author's next post appears without a reload.
     await page.goto("/home");
@@ -121,8 +119,7 @@ test.describe("live streams in the web UI", () => {
     collectConsoleErrors(secondPage, problems, "second");
     await signUp(secondPage, second);
     await secondPage.goto(`/@${author}`);
-    await secondPage.getByRole("button", { name: "Follow", exact: true }).click();
-    await expect(secondPage.getByRole("button", { name: "Unfollow" })).toBeVisible();
+    await followFromProfile(secondPage);
     await expect(authorPage.getByText(second).first()).toBeVisible();
   });
 
