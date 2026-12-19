@@ -74,6 +74,7 @@ const DROPPED_WITH_CONTENT = new Set([
 const ALLOWED_ATTRIBUTES: Readonly<Record<string, ReadonlySet<string>>> = {
   a: new Set(["href", "class", "translate"]),
   span: new Set(["class", "translate"]),
+  p: new Set(["class"]),
   abbr: new Set(["title"]),
   ol: new Set(["start", "reversed"]),
   li: new Set(["value"]),
@@ -93,8 +94,8 @@ const LINK_PROTOCOLS = new Set([
   "gemini:",
 ]);
 
-/** Microformats and the classes Mastodon's own markup uses. */
-const ALLOWED_CLASS = /^(?:[hpuedt]{1,2}-[\w-]+|mention|hashtag|ellipsis|invisible)$/;
+/** Microformats and the classes Mastodon's own markup uses, `quote-inline` a quote post's fallback link. */
+const ALLOWED_CLASS = /^(?:[hpuedt]{1,2}-[\w-]+|mention|hashtag|ellipsis|invisible|quote-inline)$/;
 
 const TAG_START = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/y;
 const SPACES = /\s*/y;
