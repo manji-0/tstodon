@@ -130,7 +130,11 @@ test.describe("routing in the web UI", () => {
     }
 
     await page.goto("/home");
-    await expect(status(page, "scroll-01")).toBeVisible();
+    // All 20 loaded. The oldest is at the bottom, where the timeline may
+    // already have hidden it (it unrenders items outside the window), so wait
+    // for the newest and for the 20th item instead.
+    await expect(status(page, "scroll-20")).toBeVisible();
+    await expect(page.locator('article[aria-posinset="20"]')).toBeAttached();
     await page.evaluate(() => window.scrollTo(0, 900));
     await expect.poll(() => scrollY(page)).toBe(900);
     // The post in the middle of the window. The timeline renders an item that
@@ -145,8 +149,15 @@ test.describe("routing in the web UI", () => {
         });
         return content?.textContent?.match(/scroll-\d+/)?.[0] ?? "";
       });
-    await expect.poll(middlePost).not.toBe("");
-    const label = await middlePost();
+    // Keep the label the poll saw: a second read can land while the
+    // timeline redraws.
+    let label = "";
+    await expect
+      .poll(async () => {
+        label = await middlePost();
+        return label;
+      })
+      .not.toBe("");
     const target = status(page, label);
     const before = await scrollY(page);
 
