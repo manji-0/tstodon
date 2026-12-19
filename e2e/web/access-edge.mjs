@@ -17,7 +17,11 @@ import { checkoutPrefix } from "./checkout.mjs";
 const ACCESS_COOKIE = "CF_Authorization";
 const ASSERTION_HEADER = "cf-access-jwt-assertion";
 
-/** `CF_Authorization` from a Cookie header, or undefined. */
+/**
+ * `CF_Authorization` from a Cookie header, or undefined.
+ * @param {string | undefined} cookieHeader
+ * @returns {string | undefined}
+ */
 const accessCookie = (cookieHeader) => {
   for (const pair of (cookieHeader ?? "").split(";")) {
     const separator = pair.indexOf("=");
@@ -29,7 +33,10 @@ const accessCookie = (cookieHeader) => {
   return undefined;
 };
 
-/** The request headers the Worker gets: the browser's, with Access's assertion. */
+/**
+ * The request headers the Worker gets: the browser's, with Access's assertion.
+ * @param {http.IncomingMessage} request
+ */
 const originHeaders = (request) => {
   const headers = { ...request.headers };
   delete headers[ASSERTION_HEADER];
@@ -43,6 +50,7 @@ const originHeaders = (request) => {
 /**
  * Listen on `listenPort` (`host`) and forward to the Worker on `originPort`.
  * Resolves once listening.
+ * @param {{ host: string; listenPort: number; originPort: number }} options
  */
 export const startAccessEdge = ({ host, listenPort, originPort }) => {
   const server = http.createServer((request, response) => {

@@ -19,6 +19,10 @@ const cache = path.join(root, ".cache/e2e-web/d1");
 /** Names the database by what builds it: the e2e config, the migrations and Wrangler's version. */
 const digest = () => {
   const hash = createHash("sha256");
+  /**
+   * @param {string} name
+   * @param {Buffer} content
+   */
   const add = (name, content) => hash.update(`${name}\0`).update(content).update("\0");
   add(config, readFileSync(path.join(root, config)));
   add("wrangler", readFileSync(path.join(root, "node_modules/wrangler/package.json")));
@@ -28,16 +32,26 @@ const digest = () => {
   return hash.digest("hex").slice(0, 16);
 };
 
+/**
+ * The `code` of a Node system error, such as `EPERM`.
+ * @param {unknown} error
+ */
+const errorCode = (error) => (error instanceof Error && "code" in error ? error.code : undefined);
+
+/** @param {number} pid */
 const isRunning = (pid) => {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return error.code === "EPERM";
+    return errorCode(error) === "EPERM";
   }
 };
 
-/** Drops databases of other digests and builds whose process has exited. */
+/**
+ * Drops databases of other digests and builds whose process has exited.
+ * @param {string} current
+ */
 const removeStale = (current) => {
   for (const name of readdirSync(cache)) {
     const [, pid] = name.split(".");
@@ -77,7 +91,8 @@ export const migratedDatabase = () => {
     renameSync(building, template);
   } catch (error) {
     // Another run built the same database first.
-    if (error.code !== "ENOTEMPTY" && error.code !== "EEXIST") {
+    const code = errorCode(error);
+    if (code !== "ENOTEMPTY" && code !== "EEXIST") {
       throw error;
     }
     rmSync(building, { recursive: true, force: true });

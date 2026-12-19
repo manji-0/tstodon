@@ -34,6 +34,7 @@ const note = {
   attachment: [],
 };
 
+/** @type {Record<string, unknown>} */
 const documents = {
   [`/users/${USERNAME}`]: {
     "@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"],
@@ -91,6 +92,12 @@ const documents = {
   },
 };
 
+/**
+ * @param {import("node:http").ServerResponse} res
+ * @param {number} status
+ * @param {unknown} body
+ * @param {string} [type]
+ */
 const json = (res, status, body, type = "application/activity+json") => {
   res.writeHead(status, { "content-type": type });
   res.end(JSON.stringify(body));

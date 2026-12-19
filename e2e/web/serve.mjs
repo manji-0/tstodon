@@ -56,7 +56,9 @@ const server = spawn(
     },
   },
 );
-for (const signal of ["SIGINT", "SIGTERM"]) {
+/** @type {NodeJS.Signals[]} */
+const signals = ["SIGINT", "SIGTERM"];
+for (const signal of signals) {
   process.on(signal, () => server.kill(signal));
 }
 server.on("exit", (code) => process.exit(code ?? 0));
