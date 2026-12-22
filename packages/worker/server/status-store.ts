@@ -27,6 +27,7 @@ import {
   sqlInJsonEach,
   type StoredRowInvalid,
 } from "./d1";
+import { parseJsonColumn } from "./json-column";
 import { removedBoostsFromRows } from "./removed-boost";
 import { deletedMediaObjectKeys } from "./media-store";
 import { visibilitySql } from "./sql-enums";
@@ -76,6 +77,8 @@ export const StatusRowSchema = z.object({
   created_at: z.string().min(1),
   updated_at: z.string().min(1),
   poll_id: z.string().nullable(),
+  /** Only in a page read with {@link STATUS_PAGE_SELECT}. */
+  media_ids_json: z.string().optional(),
 });
 
 export type StatusRow = z.infer<typeof StatusRowSchema>;
@@ -83,6 +86,16 @@ export type StatusRow = z.infer<typeof StatusRowSchema>;
 export const STATUS_SELECT = `id, account_id, kind, reblog_of_id, reblog_of_remote_id, in_reply_to_id, content_text, COALESCE(content_html, '') AS content_html, visibility, sensitive, COALESCE(spoiler_text, '') AS spoiler_text, language, created_at, updated_at, poll_id`;
 
 export const statusSelect = STATUS_SELECT;
+
+/**
+ * {@link STATUS_SELECT} with each status's media ids in attachment order, so
+ * a page needs no second read for them. For a query over `statuses` that
+ * sorts by an index or sorts few rows: SQLite works out the columns of every
+ * row it sorts.
+ */
+export const STATUS_PAGE_SELECT = `${STATUS_SELECT}, (SELECT json_group_array(media.id) FROM (
+  SELECT id FROM media_attachments WHERE status_id = statuses.id ORDER BY position
+) media) AS media_ids_json`;
 
 export const CONTEXT_ANCESTOR_LIMIT = 40;
 
@@ -229,15 +242,17 @@ export const findStatusesByIds = async (
   return ok(new Map(hydrated.map((status) => [status.id, status])));
 };
 
-/** Record the remote status a local note replies to, by its object URI, and its author as the one the note answers. */
-export const setStatusReplyUri = async (
+/**
+ * The statement that records the remote status a local note replies to, by
+ * its object URI, and its author as the one the note answers, for the batch
+ * that writes the note ({@link insertLocalNote}).
+ */
+export const statusReplyUriStatement = (
   db: D1Database,
   statusId: string,
   parent: Readonly<{ objectUri: string; actorUri: string }>,
-): Promise<Result<void, RepositoryError>> =>
-  runD1(async () => {
-    await runTyped(db, setStatusReplyUriSql(statusId, parent.objectUri, parent.actorUri));
-  });
+): D1PreparedStatement =>
+  d1PrepareTyped(db, setStatusReplyUriSql(statusId, parent.objectUri, parent.actorUri));
 
 /** Remote parents' object URIs of local notes, keyed by status id; local replies are absent. */
 export const listStatusReplyUris = async (
@@ -296,9 +311,15 @@ export const listStatusReplyLinks = async (
   );
 };
 
+/**
+ * Write a new note with its media links and tags, and `alongside`, the
+ * statements for what else the note is stored with, in one batch: all of it
+ * lands, or none.
+ */
 export const insertLocalNote = async (
   db: D1Database,
   note: LocalNote,
+  alongside: ReadonlyArray<D1PreparedStatement> = [],
 ): Promise<Result<void, RepositoryError>> => {
   const tags = extractHashtags(note.text);
   const statements: D1PreparedStatement[] = [
@@ -323,6 +344,7 @@ export const insertLocalNote = async (
     ),
     ...recordTagNames(db, searchableTagNames(note.visibility, tags)),
     ...indexLocalStatusTags(db, note, tags),
+    ...alongside,
   ];
   const batched = await runD1Batch(db, statements);
   if (batched.isErr()) {
@@ -508,6 +530,13 @@ export const countStatuses = async (db: D1Database): Promise<Result<number, Repo
     return Number(rows[0]?.count ?? 0);
   });
 
+const pageMediaIds = (row: StatusRow): MediaId[] =>
+  okValues(
+    parseJsonColumn(z.array(z.string()), row.media_ids_json ?? "[]")
+      .unwrapOr([])
+      .map((id) => MediaId.parse(id)),
+  );
+
 export const hydrateStatusRows = async (
   db: D1Database,
   rows: unknown[],
@@ -515,6 +544,9 @@ export const hydrateStatusRows = async (
   const statusRows = parseRows(StatusRowSchema, rows);
   if (statusRows.length === 0) {
     return [];
+  }
+  if (statusRows.every((row) => row.media_ids_json !== undefined)) {
+    return okValues(statusRows.map((row) => statusFromRow(row, pageMediaIds(row))));
   }
   const { results } = await db
     .prepare(STATUS_MEDIA_IDS_SQL)

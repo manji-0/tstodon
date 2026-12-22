@@ -25,8 +25,8 @@ import { synchronizesFollowers } from "./followers-synchronization";
 import { formatPostText } from "./html";
 import { newEntityId } from "./ids";
 import { findMediaById, parseMediaFocus, updateMediaMetadata } from "./media-store";
-import { replaceStatusMentions, replaceStatusRemoteMentions } from "./mention-store";
-import { mentionLinks, resolveMentions } from "./mention-resolve";
+import { statusMentionStatements, statusRemoteMentionStatements } from "./mention-store";
+import { mentionLinks, type ResolvedMentions, resolveMentions } from "./mention-resolve";
 import { noteCreateActivity } from "./activitypub";
 import { readNoteObject, requestQuoteApproval } from "./local-note-object";
 import { deferStatusActivity } from "./pending-status-federation";
@@ -38,8 +38,8 @@ import { linkTaggedCollections } from "./tagged-collections";
 import type { MediaAttribute } from "./status-body-schema";
 import { notifyLocalNoteFollowers } from "./local-note-follower-notifications";
 import { mastodonStatus } from "./local-status-documents";
-import { insertStatusQuote, setStatusQuotePolicy, type QuotePolicy } from "./quote-store";
-import { insertLocalNote, listStatusReplyLinks, setStatusReplyUri } from "./status-store";
+import { insertStatusQuote, quotePolicyStatement, type QuotePolicy } from "./quote-store";
+import { insertLocalNote, listStatusReplyLinks, statusReplyUriStatement } from "./status-store";
 import { startHomeFanOut } from "./home-fan-out";
 import { startPublicFanOut } from "./public-fan-out";
 import { publishConversationUpdate } from "./conversation-stream";
@@ -202,22 +202,33 @@ export const publishLocalNote = async (
     input.quote ? `${input.quote.inlineHtml}${html}` : html,
     input.replyTo?.kind === "Local" ? input.replyTo.status.id : null,
   );
-  const inserted = await insertLocalNote(env.DB, note);
+  const quotedAuthor = input.quote?.quotedAuthor;
+  const inserted = await insertLocalNote(env.DB, note, [
+    // `in_reply_to_id` references local statuses only; a remote parent is kept by URI.
+    ...(input.replyTo?.kind === "Remote"
+      ? [statusReplyUriStatement(env.DB, note.id, input.replyTo.status)]
+      : []),
+    // The policy is frozen with the status, so a later account default change
+    // cannot loosen or tighten quotes that already exist.
+    ...(input.quotePolicy ? [quotePolicyStatement(env.DB, note.id, input.quotePolicy)] : []),
+    // The quoted author gets a silent mention, as Mastodon's
+    // `Quote#ensure_quoted_access`, so it may read a followers-only quote.
+    ...statusMentionStatements(env.DB, note.id, {
+      mentioned: mentionedAccounts.map((account) => account.id),
+      addressed: quotedAuthor?.kind === "Local" ? [quotedAuthor.accountId] : [],
+    }),
+    ...statusRemoteMentionStatements(env.DB, note.id, {
+      mentioned: remoteMentions.map((actor) => actor.actorUri),
+      addressed: quotedAuthor?.kind === "Remote" ? [quotedAuthor.actor.actorUri] : [],
+    }),
+  ]);
   if (inserted.isErr()) {
     return err(inserted.error);
   }
-  // `in_reply_to_id` references local statuses only; a remote parent is kept by URI.
-  if (input.replyTo?.kind === "Remote") {
-    const linked = await setStatusReplyUri(env.DB, note.id, input.replyTo.status);
-    if (linked.isErr()) {
-      return err(linked.error);
-    }
-  }
-  const actor = InstanceIdentity.actorUrl(identity, user.username);
   // A local quoted author's acceptance is implicit; a remote one is asked, by
   // a `QuoteRequest` whose id the quote keeps to match the answer.
   const quoteId = newEntityId();
-  const quotedAuthor = input.quote?.quotedAuthor;
+  const quoteRequestUri = `${InstanceIdentity.actorUrl(identity, user.username)}/quote_requests/${quoteId}`;
   if (input.quote) {
     const quote = await insertStatusQuote(env.DB, {
       id: quoteId,
@@ -228,10 +239,7 @@ export const publishLocalNote = async (
           ? { kind: "Accepted", approval: { kind: "Implicit" } }
           : { kind: "Pending" },
       legacy: false,
-      activityUri:
-        input.quote.quotedAuthor.kind === "Local"
-          ? undefined
-          : `${actor}/quote_requests/${quoteId}`,
+      activityUri: input.quote.quotedAuthor.kind === "Local" ? undefined : quoteRequestUri,
       createdAt: nowInstant(),
     });
     if (quote.isErr()) {
@@ -247,15 +255,6 @@ export const publishLocalNote = async (
     });
     if (notified.isErr()) {
       return err(notified.error);
-    }
-  }
-  // The policy is frozen with the status, so a later account default change
-  // cannot loosen or tighten quotes that already exist.
-  const policy = input.quotePolicy;
-  if (policy) {
-    const stored = await setStatusQuotePolicy(env.DB, note.id, policy);
-    if (stored.isErr()) {
-      return err(stored.error);
     }
   }
   if (input.poll && input.poll.options.length >= 2) {
@@ -295,23 +294,59 @@ export const publishLocalNote = async (
   if (attributesWritten.isErr()) {
     return err(attributesWritten.error);
   }
-  // Persist mention rows before side-effect notifies (D1 write strategy / Create saga).
-  // The quoted author gets a silent mention, as Mastodon's
-  // `Quote#ensure_quoted_access`, so it may read a followers-only quote.
-  const mentionsSaved = await replaceStatusMentions(env.DB, note.id, {
-    mentioned: mentionedAccounts.map((account) => account.id),
-    addressed: quotedAuthor?.kind === "Local" ? [quotedAuthor.accountId] : [],
-  });
-  if (mentionsSaved.isErr()) {
-    return err(mentionsSaved.error);
+  // All the note is made of is stored by now. Its author's own view of it (the
+  // response and the author's stream event both send it) only reads, so it
+  // renders while the note is announced. A render that fails sends no event.
+  const [document, announced] = await Promise.all([
+    mastodonStatus(env, identity, note, user.id),
+    announceLocalNote(env, identity, user, input, note, resolved.value, quoteRequestUri),
+  ]);
+  if (announced.isErr()) {
+    return err(announced.error);
   }
-  const remoteSaved = await replaceStatusRemoteMentions(env.DB, note.id, {
-    mentioned: remoteMentions.map((actor) => actor.actorUri),
-    addressed: quotedAuthor?.kind === "Remote" ? [quotedAuthor.actor.actorUri] : [],
+  // Stream events and fan-outs wait until the response is ready.
+  afterResponse("LocalNoteFanOutFailed", async () => {
+    if (document.isOk() && document.value) {
+      await publishToAccount(env, user.id, { kind: "update", payload: document.value });
+    }
+    if (note.visibility.kind === "Direct") {
+      await publishConversationUpdate(
+        env,
+        identity,
+        [user.id, ...mentionedAccounts.map((account) => account.id)],
+        note.id,
+      );
+    }
+    await startHomeFanOut(env, {
+      event: "update",
+      entryId: note.id,
+      author: { kind: "LocalAccount", accountId: user.id },
+    });
+    if (note.visibility.kind === "Public") {
+      await startPublicFanOut(env, { event: "update", entryId: note.id });
+    }
   });
-  if (remoteSaved.isErr()) {
-    return err(remoteSaved.error);
-  }
+  return ok({ note, document });
+};
+
+/**
+ * Tell others of a stored note: the notifications of the accounts it
+ * mentions, the queued ones of `notify` followers, and the ActivityPub
+ * `Create`, with a `QuoteRequest` under `quoteRequestUri` to a remote quoted
+ * author. The writes run one after another; the reads beside them.
+ */
+const announceLocalNote = async (
+  env: Env,
+  identity: InstanceIdentity,
+  user: LocalAccount,
+  input: PublishNoteInput,
+  note: LocalNote,
+  resolved: ResolvedMentions,
+  quoteRequestUri: string,
+): Promise<Result<void, RepositoryError>> => {
+  const mentionedAccounts = resolved.locals;
+  const remoteMentions = resolved.remotes;
+  const quotedAuthor = input.quote?.quotedAuthor;
   const post = mentionedPost(
     [
       ...mentionedAccounts.map((account) => account.id),
@@ -319,30 +354,48 @@ export const publishLocalNote = async (
     ],
     input.replyTo ?? undefined,
   );
-  for (const mentioned of mentionedAccounts) {
-    if (mentioned.id === user.id) {
-      continue;
+  // A direct or limited note goes only to the remote accounts it mentions or quotes; with
+  // none, nothing leaves the instance.
+  const federates = !(
+    Visibility.requiresMention(note.visibility) &&
+    remoteMentions.length === 0 &&
+    quotedAuthor?.kind !== "Remote"
+  );
+  const notifyMentioned = async (): Promise<void> => {
+    for (const mentioned of mentionedAccounts) {
+      if (mentioned.id === user.id) {
+        continue;
+      }
+      await notifyAccount(
+        env,
+        { accountId: mentioned.id, fromAccountId: user.id, kind: "mention", statusId: note.id },
+        post,
+      );
     }
-    await notifyAccount(
-      env,
-      { accountId: mentioned.id, fromAccountId: user.id, kind: "mention", statusId: note.id },
-      post,
-    );
-  }
+  };
   // Followers who asked for notifications on this account's posts get a
   // `status` notification when the note reaches their home, from queued
   // jobs a page of followers at a time. The notification policy still
   // decides delivery.
-  const thread = await noteThread(env.DB, note.id, input.replyTo, user.id);
-  if (thread.isErr()) {
-    return err(thread.error);
-  }
-  const followersNotified = await notifyLocalNoteFollowers(env, note, {
-    visibility: note.visibility,
-    thread: thread.value,
-    language: note.language,
-    addressed: new Set(mentionedAccounts.map((account) => account.id)),
-  });
+  const notifyFollowers = async (): Promise<Result<void, RepositoryError>> => {
+    const thread = await noteThread(env.DB, note.id, input.replyTo, user.id);
+    return thread.isErr()
+      ? err(thread.error)
+      : notifyLocalNoteFollowers(env, note, {
+          visibility: note.visibility,
+          thread: thread.value,
+          language: note.language,
+          addressed: new Set(mentionedAccounts.map((account) => account.id)),
+        });
+  };
+  const [followersNotified, federated] = await Promise.all([
+    notifyFollowers(),
+    // The note, its media and its quote are already stored, so a failure to
+    // read them back neither federates it without them nor fails it half
+    // done: its `Create` is retried later (FED-14).
+    federates ? readNoteObject(env, identity, user, note, "Create") : undefined,
+    notifyMentioned(),
+  ]);
   // The note is stored: failing the publish now would leave it unfederated
   // and have the client post it again. The notifications are lost instead.
   if (followersNotified.isErr()) {
@@ -354,19 +407,6 @@ export const publishLocalNote = async (
       }),
     );
   }
-  // A direct or limited note goes only to the remote accounts it mentions or quotes; with
-  // none, nothing leaves the instance.
-  const federates = !(
-    Visibility.requiresMention(note.visibility) &&
-    remoteMentions.length === 0 &&
-    quotedAuthor?.kind !== "Remote"
-  );
-  // The note, its media and its quote are already stored, so a failure to
-  // read them back neither federates it without them nor fails it half
-  // done: its `Create` is retried later (FED-14).
-  const federated = federates
-    ? await readNoteObject(env, identity, user, note, "Create")
-    : undefined;
   if (federated?.isErr()) {
     console.error(
       JSON.stringify({
@@ -402,34 +442,9 @@ export const publishLocalNote = async (
   }
   if (federated?.isOk() && quotedAuthor?.kind === "Remote") {
     await requestQuoteApproval(env, identity, user, note, federated.value, {
-      uri: `${actor}/quote_requests/${quoteId}`,
+      uri: quoteRequestUri,
       inboxUri: quotedAuthor.actor.inboxUri,
     });
   }
-  // The author's own view of the note: the response and the author's stream
-  // event both send it. A render that fails sends no event.
-  const document = await mastodonStatus(env, identity, note, user.id);
-  // Stream events and fan-outs wait until the response is ready.
-  afterResponse("LocalNoteFanOutFailed", async () => {
-    if (document.isOk() && document.value) {
-      await publishToAccount(env, user.id, { kind: "update", payload: document.value });
-    }
-    if (note.visibility.kind === "Direct") {
-      await publishConversationUpdate(
-        env,
-        identity,
-        [user.id, ...mentionedAccounts.map((account) => account.id)],
-        note.id,
-      );
-    }
-    await startHomeFanOut(env, {
-      event: "update",
-      entryId: note.id,
-      author: { kind: "LocalAccount", accountId: user.id },
-    });
-    if (note.visibility.kind === "Public") {
-      await startPublicFanOut(env, { event: "update", entryId: note.id });
-    }
-  });
-  return ok({ note, document });
+  return ok(undefined);
 };

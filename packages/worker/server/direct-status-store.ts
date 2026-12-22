@@ -5,7 +5,7 @@ import { nowIso } from "./clock";
 import { jsonStringArray, type RepositoryError, runD1 } from "./d1";
 import { SUPPRESSED_ACCOUNT_IDS_SQL } from "./block-mute-store";
 import { resolveDirectConversationRoots as resolveDirectConversationRootsSql } from "./generated/prisma/sql";
-import { CONTEXT_ANCESTOR_LIMIT, hydrateStatusRows, statusSelect } from "./status-store";
+import { CONTEXT_ANCESTOR_LIMIT, hydrateStatusRows, STATUS_PAGE_SELECT } from "./status-store";
 import { queryTyped } from "./typed-sql";
 
 export const listDirectStatusesForAccount = async (
@@ -27,7 +27,7 @@ export const listDirectStatusesForAccount = async (
     // instead of walking every direct note on the instance.
     const { results } = await db
       .prepare(
-        `SELECT ${statusSelect} FROM statuses WHERE id IN (
+        `SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
            SELECT id FROM statuses
            WHERE kind = 'LocalNote' AND visibility = 'direct' AND account_id = ?
              AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}

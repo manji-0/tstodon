@@ -127,8 +127,10 @@ export const postV1AccountsByIdFollow = async (
   if (followed.isErr()) {
     return jsonRepositoryError(c, followed.error.message);
   }
-  await notifyNewFollow(c.env, user.value.id, target.value.id, followed.value);
-  const flags = await relationshipFlags(c.env.DB, user.value.id, target.value.id);
+  const [flags] = await Promise.all([
+    relationshipFlags(c.env.DB, user.value.id, target.value.id),
+    notifyNewFollow(c.env, user.value.id, target.value.id, followed.value),
+  ]);
   if (flags.isErr()) {
     return jsonRepositoryError(c, flags.error.message);
   }

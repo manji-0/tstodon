@@ -65,19 +65,23 @@ const RATE_LIMITS = JSON.stringify(
 );
 
 /**
- * @param {{ build: boolean }} options
+ * tstodon as this checkout builds it, or an earlier build of it: a copy of
+ * `packages/worker/dist`, named in `before`.
+ * @param {{ build: boolean, before?: string | undefined }} options
  * @returns {Server}
  */
-export const tstodon = ({ build }) => {
+export const tstodon = ({ build, before }) => {
   const worker = path.join(root, "packages/worker");
-  if (build) run(path.join(root, "node_modules/.bin/vp"), ["build"], worker);
-  const output = path.join(worker, "dist/ssr");
+  if (build && before === undefined) {
+    run(path.join(root, "node_modules/.bin/vp"), ["build"], worker);
+  }
+  const output = path.join(before ?? path.join(worker, "dist"), "ssr");
   const config = JSON.parse(readFileSync(path.join(output, "wrangler.json"), "utf8"));
   const migrations = path.join(worker, "app/db/migrations");
   config.d1_databases[0].migrations_dir = migrations;
   return {
-    name: "tstodon",
-    version: revision(root),
+    name: before === undefined ? "tstodon" : "before",
+    version: before ?? revision(root),
     configFile: wrap(output, config),
     database: config.d1_databases[0].database_name,
     migrations,

@@ -249,20 +249,24 @@ const postStatus = async (
     return err(poll.error);
   }
   const text = body.status ?? "";
-  const quoted = await resolveQuote(
-    env,
-    identity,
-    author.id,
-    body.quoted_status_id?.trim() ?? "",
-    text,
-    visibility.value,
-  );
+  // Independent reads, judged below in the order the checks keep.
+  const [quoted, composeDefaultsResult, replyTo] = await Promise.all([
+    resolveQuote(
+      env,
+      identity,
+      author.id,
+      body.quoted_status_id?.trim() ?? "",
+      text,
+      visibility.value,
+    ),
+    findComposeDefaults(env.DB, author.id),
+    resolveReplyTo(env, body.in_reply_to_id?.trim() ?? "", author.id),
+  ]);
   if (quoted.isErr()) {
     return err(quoted.error);
   }
   const { quote } = quoted.value;
   // The account's posting defaults fill in what the request omits.
-  const composeDefaultsResult = await findComposeDefaults(env.DB, author.id);
   const composeDefaults = composeDefaultsResult.isOk()
     ? composeDefaultsResult.value
     : { language: null, sensitive: false };
@@ -297,7 +301,6 @@ const postStatus = async (
   if (!mediaDescriptionsFit(mediaAttributes)) {
     return err(ApiRefusal.rejected(422, "description is too long", "ValidationError"));
   }
-  const replyTo = await resolveReplyTo(env, body.in_reply_to_id?.trim() ?? "", author.id);
   if (replyTo.isErr()) {
     return err(replyTo.error);
   }

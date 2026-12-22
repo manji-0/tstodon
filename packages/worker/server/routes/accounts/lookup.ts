@@ -40,6 +40,7 @@ import {
 import {
   accountDocumentsByIds,
   accountRefDocument,
+  startLocalAccountReads,
   documentsInOrder,
   mastodonAccountDocument,
   mastodonAccountDocuments,
@@ -394,14 +395,23 @@ export const lookupAccountDocument = async (
   viewerId: string | undefined,
   id: string,
 ): Promise<Result<ApiAccountJSON | undefined, RepositoryError>> => {
+  const actorUri = RemoteAccountId.decode(id);
+  // Taken for a local account id, which it nearly always is, so what the
+  // account renders from is read with its row.
+  const localReads = actorUri.isErr() ? startLocalAccountReads(env.DB, [id]) : undefined;
   const account = await findAccountByIdOrUsername(env.DB, id);
   if (account.isErr()) {
     return err(account.error);
   }
   if (account.value) {
-    return accountRefDocument(env, identity, viewerId, localRef(identity, account.value));
+    return accountRefDocument(
+      env,
+      identity,
+      viewerId,
+      localRef(identity, account.value),
+      account.value.id === id ? localReads : undefined,
+    );
   }
-  const actorUri = RemoteAccountId.decode(id);
   if (actorUri.isErr()) {
     return ok(undefined);
   }

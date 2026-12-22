@@ -173,24 +173,26 @@ export const getV1TimelinesTagByHashtag = async (
   if (params.isErr()) {
     return jsonValidationError(c);
   }
-  // An admin made the tag unusable: its timeline lists nothing.
   const hashtag = normalizeHashtag(c.req.param("hashtag") ?? "");
-  const usable = await isTagUsable(c.env.DB, hashtag);
+  const [usable, documents] = await Promise.all([
+    isTagUsable(c.env.DB, hashtag),
+    tagTimelineDocuments(
+      c.env,
+      identity.value,
+      auth.value.kind === "Account" ? auth.value.account.id : undefined,
+      hashtag,
+      { scopes: timelineScopes(params.value), filters: tagStatusFilters(params.value) },
+      queryLimit(c, PageSize.statuses),
+      paramsCursor(params.value),
+    ),
+  ]);
   if (usable.isErr()) {
     return jsonRepositoryError(c, usable.error.message);
   }
+  // An admin made the tag unusable: its timeline lists nothing.
   if (!usable.value) {
     return c.json([]);
   }
-  const documents = await tagTimelineDocuments(
-    c.env,
-    identity.value,
-    auth.value.kind === "Account" ? auth.value.account.id : undefined,
-    hashtag,
-    { scopes: timelineScopes(params.value), filters: tagStatusFilters(params.value) },
-    queryLimit(c, PageSize.statuses),
-    paramsCursor(params.value),
-  );
   writeTimelineMetric(
     c.env,
     "tag",

@@ -306,20 +306,16 @@ describe("a post whose media does not read back when it is stored", () => {
     expect(uploaded.status).toBe(200);
     const media = z.object({ id: z.string() }).parse(await uploaded.json());
 
-    // Only the read that builds the note's attachments, once the note is
-    // stored: the first one after its `notify` followers are listed.
-    let stored = false;
-    let failed = false;
+    // Every read of the media once the request's own check of it has passed.
+    let checked = false;
     const logged = await loggedDuring(() =>
       failingReads(
         (sql, params) => {
-          stored ||= sql.includes("notify != 0");
-          const fails =
-            stored &&
-            !failed &&
+          const readsMedia =
             sql.includes("FROM media_attachments") &&
             params.some((param) => typeof param === "string" && param.includes(media.id));
-          failed ||= fails;
+          const fails = checked && readsMedia;
+          checked ||= readsMedia;
           return fails;
         },
         () => send(email, "POST", "/api/v1/statuses", { status: "media", media_ids: [media.id] }),

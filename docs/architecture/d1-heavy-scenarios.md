@@ -143,11 +143,11 @@ flowchart LR
 
 **Risks:**
 
-| Severity | Risk                                                           | Mitigation now       | Next                                                                                                                  |
-| -------- | -------------------------------------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Med      | Many round-trips still (chain passes + 5 parallel read groups) | Preload + json_each  | **Defer** collapsing five `Promise.all` reads into one `runD1Batch` until metrics exist (see Open Questions #2 / PR5) |
-| Med      | Deep reblog chains truncated after 4 passes                    | Hard cap             | Document API behavior; optional 5th pass only if measured                                                             |
-| Low      | Partial degrade if one preload fails                           | Maps fall back empty | Surface metrics on preload `RepositoryError`                                                                          |
+| Severity | Risk                                                           | Mitigation now       | Next                                                                    |
+| -------- | -------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------- |
+| Med      | Many round-trips still (chain passes + 5 parallel read groups) | Preload + json_each  | Done: concurrent reads go out as one `db.batch` (see Open Questions #2) |
+| Med      | Deep reblog chains truncated after 4 passes                    | Hard cap             | Document API behavior; optional 5th pass only if measured               |
+| Low      | Partial degrade if one preload fails                           | Maps fall back empty | Surface metrics on preload `RepositoryError`                            |
 
 **A2/A3:** for ≤40 statuses (hard clamp) and shallow reblogs, current preload is the intended design.
 
@@ -460,7 +460,7 @@ Wall time on Miniflare is noisy (p95 is up to 1.8 times p50), so read it only wh
 ### What the evidence settles
 
 - **D1-1 (fan-out and expansion chunking): answered for statements.** `ExpandFollowers` needs no secondary chunking: one job for 22,000 remote followers on 400 domains makes 7 statements and reads 60,408 rows (three per follower) in about 250 ms of local wall time, and five such jobs make 35 statements in one invocation. `FanOutHome` did need a cap, now its page size, and lists its followers once per post. Rows read still grow with followers; whether 60,000 rows per post for the expansion and 120,000 for the celebrity's home fan-out are acceptable is a billing question for the operator.
-- **D1-4 (preload `Promise.all` or one `runD1Batch`): still open.** The preload is one serial round already (the home page makes 51 statements in 4 rounds), so a batch would not cut rounds. What it would save is per-statement subrequest overhead on the deployed binding, which Miniflare does not have. Measure on a deployment with `timeline.home`.
+- **D1-4 (preload `Promise.all` or one `runD1Batch`): settled locally.** The stores keep `Promise.all`, and the request's `DB` sends reads started together as one `db.batch`; see [Concurrent reads as one call](./d1-query-counts.md#concurrent-reads-as-one-call). The gain is measured with a modelled 5 ms per D1 call, not on a deployment: confirm it there with `timeline.home`.
 - **D1-5 (hot-key Durable Object): still open, no hot key seen.** A post by the celebrity writes 22 rows and an inbox `Create` 19; the largest write is `ExpandFollowers`' 2,002 rows (400 targets and their index entries). No row is written more than once per request; the per-account and per-status counters the triggers keep are the only shared rows. Miniflare runs one writer, so it cannot show contention.
 - **Not measured here:** status text search read 193,211 rows per query (78,494 with statistics) with the `LIKE` scan these runs measured; the FTS5 index of [status search](./status-search.md) replaced it after them, so the "search statuses" row above predates it; status context for a 300-reply thread reads about 20,600 rows, spread over 50 statements with no single offender.
 
@@ -487,7 +487,7 @@ Rollback for code PRs: revert store/delivery changes; D1 data from `INSERT OR IG
 <!-- Leave numeric SLOs / caps / FTS timing unresolved — do not invent values. -->
 
 1. What follower-count / expand-CPU SLO should force **secondary queue chunking or fan-out caps**? (Shared-inbox URI coalesce is already implemented — this question is not about adding coalescing.) **Answered locally for statements** ([Benchmark](#what-the-evidence-settles)): `ExpandFollowers` needs no further chunking; `FanOutHome` pages are capped at 3 followers, listed once per post. A rows-read budget per post is still the operator's call.
-2. Should timeline preload switch from `Promise.all` reads to a single `runD1Batch` for the five aggregates? **Defer until metrics exist** (Doc B PR5): decide only if traces show fewer D1 round-trips or a unified preload `RepositoryError` is worth the change. Not a bikeshed without a success criterion. Local evidence cannot settle it: the preload is already one serial round ([Benchmark](#what-the-evidence-settles)).
+2. Should timeline preload switch from `Promise.all` reads to a single `runD1Batch` for the five aggregates? **Answered:** the code keeps `Promise.all`, and the reads go out as one batch; see [Concurrent reads as one call](./d1-query-counts.md#concurrent-reads-as-one-call).
 3. Hard API max on list member mutation size?
 4. When to promote hashtag rows from “proposed later” to scheduled work?
 
@@ -538,7 +538,7 @@ Rollback for code PRs: revert store/delivery changes; D1 data from `INSERT OR IG
 ## Key Decisions
 
 1. **Optimize for local/small-instance assumptions (A1–A10)** — do not design the primary path for Twitter-scale celebrity fan-out; shared-inbox coalesce is already present for remote targets.
-2. **`mastodonStatuses` preload is the canonical timeline assembly strategy** — keep it; refine metrics before changing `Promise.all` vs `runD1Batch` for the five read groups.
+2. **`mastodonStatuses` preload is the canonical timeline assembly strategy** — keep it, with `Promise.all` in the code; the request's `DB` turns it into one batch.
 3. **Fan-out stays Queue + Workflow; D1 only stores activity/target state** — next wins: chunked **remote** target inserts (Doc A PR3) and **DELETE** the local-follower inbox loop (Doc B PR3). Local Create visibility stays on home-timeline SQL over `follows`.
 4. **`LIKE` search is acceptable only while A1/A8 hold** — FTS/Vectorize are explicit later work, not silent scope.
 5. **Durable Objects are not a generic D1 escape hatch** — StreamHub for streams; hot-key DO only with evidence.

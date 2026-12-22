@@ -417,14 +417,21 @@ export const setStatusQuotePolicy = async (
   policy: QuotePolicy,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `INSERT INTO status_quote_policies (status_id, policy) VALUES (?, ?)
-         ON CONFLICT(status_id) DO UPDATE SET policy = excluded.policy`,
-      )
-      .bind(statusId, policy)
-      .run();
+    await quotePolicyStatement(db, statusId, policy).run();
   });
+
+/** {@link setStatusQuotePolicy} as a statement, for the batch that writes the note. */
+export const quotePolicyStatement = (
+  db: D1Database,
+  statusId: string,
+  policy: QuotePolicy,
+): D1PreparedStatement =>
+  db
+    .prepare(
+      `INSERT INTO status_quote_policies (status_id, policy) VALUES (?, ?)
+       ON CONFLICT(status_id) DO UPDATE SET policy = excluded.policy`,
+    )
+    .bind(statusId, policy);
 
 const StaleRefreshRow = z.object({ id: z.string(), updated_at: z.string() });
 const ClaimedRow = z.object({ id: z.string() });

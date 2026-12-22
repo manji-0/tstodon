@@ -54,6 +54,29 @@ export type PresentedAccount = Readonly<{
   document: ApiAccountJSON;
 }>;
 
+/** What local accounts render from besides their rows, all read by account id. */
+type LocalAccountReads = Readonly<{
+  counts: ReturnType<typeof accountCountsByIds>;
+  profiles: ReturnType<typeof listAccountProfiles>;
+  moveTargets: ReturnType<typeof listAccountMoveTargets>;
+  presentations: ReturnType<typeof localAccountPresentations>;
+}>;
+
+/**
+ * Start the reads {@link presentedAccounts} makes of the local accounts
+ * `ids`. A caller that knows the ids before it has the account rows starts
+ * them beside its own reads, rather than a D1 round after them.
+ */
+export const startLocalAccountReads = (
+  db: D1Database,
+  ids: ReadonlyArray<string>,
+): LocalAccountReads => ({
+  counts: accountCountsByIds(db, ids),
+  profiles: listAccountProfiles(db, ids),
+  moveTargets: listAccountMoveTargets(db, ids),
+  presentations: localAccountPresentations(db, ids),
+});
+
 type PresentedAccounts = Result<ReadonlyMap<string, PresentedAccount>, RepositoryError>;
 
 /**
@@ -79,6 +102,7 @@ export const presentedAccountsByIds = async (
       local.push(id);
     }
   }
+  const localReads = startLocalAccountReads(env.DB, local);
   const [locals, actors] = await Promise.all([
     findAccountsByIds(env.DB, local),
     findRemoteActorsByUris(env.DB, [...remote.keys()]),
@@ -95,6 +119,8 @@ export const presentedAccountsByIds = async (
     viewerId,
     [...locals.value.values()],
     [...actors.value.values()],
+    undefined,
+    localReads,
   );
 };
 
@@ -112,14 +138,24 @@ export const presentedAccounts = async (
   remoteActors: ReadonlyArray<RemoteActor>,
   /** The instance's custom emojis, when the caller already loaded them. */
   customEmojis?: ReadonlyArray<CustomEmoji>,
+  /** The reads of (at least) `localAccounts`, when the caller already started them. */
+  localReads: LocalAccountReads = startLocalAccountReads(
+    env.DB,
+    localAccounts.map((account) => account.id),
+  ),
 ): Promise<PresentedAccounts> => {
   const [localDocuments, localPresentations, remotePresentations, moved, remoteEmojis, viewer] =
     await Promise.all([
-      mastodonAccountDocuments(env, identity, viewerId, localAccounts, true, customEmojis),
-      localAccountPresentations(
-        env.DB,
-        localAccounts.map((account) => account.id),
+      mastodonAccountDocuments(
+        env,
+        identity,
+        viewerId,
+        localAccounts,
+        true,
+        customEmojis,
+        localReads,
       ),
+      localReads.presentations,
       remoteAccountPresentations(env, remoteActors),
       movedToDocuments(
         env,
@@ -233,8 +269,8 @@ const withLocalMoves = async (
   identity: InstanceIdentity,
   viewerId: string | undefined,
   documents: ReadonlyMap<string, ApiAccountJSON>,
+  targets: Awaited<LocalAccountReads["moveTargets"]>,
 ): Promise<ReadonlyMap<string, ApiAccountJSON>> => {
-  const targets = await listAccountMoveTargets(env.DB, [...documents.keys()]);
   if (targets.isErr() || targets.value.size === 0) {
     return documents;
   }
@@ -432,10 +468,11 @@ export const mastodonAccountDocument = async (
     account.id,
   ),
 ): Promise<ApiAccountJSON> => {
-  const [counts, profileResult, emojis] = await Promise.all([
+  const [counts, profileResult, emojis, moveTargets] = await Promise.all([
     accountCounts(env.DB, account.id),
     profileRead,
     loadCustomEmojis(env, identity.mediaPublicBaseUrl),
+    listAccountMoveTargets(env.DB, [account.id]),
   ]);
   const profile = profileResult.isOk() ? profileResult.value : EMPTY_ACCOUNT_PROFILE;
   const [fieldMentions, viewer] = await Promise.all([
@@ -452,9 +489,9 @@ export const mastodonAccountDocument = async (
     fieldMentions,
   );
   return (
-    (await withLocalMoves(env, identity, viewerId, new Map([[account.id, document]]))).get(
-      account.id,
-    ) ?? document
+    (
+      await withLocalMoves(env, identity, viewerId, new Map([[account.id, document]]), moveTargets)
+    ).get(account.id) ?? document
   );
 };
 
@@ -475,15 +512,20 @@ export const mastodonAccountDocuments = async (
   includeMoved = true,
   /** The instance's custom emojis, when the caller already loaded them. */
   customEmojis?: ReadonlyArray<CustomEmoji>,
+  /** The reads of (at least) `accounts`, when the caller already started them. */
+  reads?: Omit<LocalAccountReads, "presentations">,
 ): Promise<ReadonlyMap<string, ApiAccountJSON>> => {
   if (accounts.length === 0) {
     return new Map();
   }
   const accountIds = accounts.map((account) => account.id);
-  const [counts, profiles, emojis] = await Promise.all([
-    accountCountsByIds(env.DB, accountIds),
-    listAccountProfiles(env.DB, accountIds),
+  const [counts, profiles, emojis, moveTargets] = await Promise.all([
+    reads?.counts ?? accountCountsByIds(env.DB, accountIds),
+    reads?.profiles ?? listAccountProfiles(env.DB, accountIds),
     customEmojis ?? loadCustomEmojis(env, identity.mediaPublicBaseUrl),
+    includeMoved
+      ? (reads?.moveTargets ?? listAccountMoveTargets(env.DB, accountIds))
+      : ok(new Map<string, string>()),
   ]);
   const profileOf = (account: LocalAccount): AccountProfile =>
     (profiles.isOk() ? profiles.value.get(account.id) : undefined) ?? EMPTY_ACCOUNT_PROFILE;
@@ -521,7 +563,7 @@ export const mastodonAccountDocuments = async (
       ];
     }),
   );
-  return includeMoved ? withLocalMoves(env, identity, viewerId, documents) : documents;
+  return withLocalMoves(env, identity, viewerId, documents, moveTargets);
 };
 
 /** The texts of a remote profile `Account#emojis` scans (`emojifiable_text`). */
@@ -609,11 +651,13 @@ export const accountRefDocument = async (
   identity: InstanceIdentity,
   viewerId: string | undefined,
   ref: AccountRef,
+  /** The reads of a local `ref`, when the caller already started them. */
+  localReads?: LocalAccountReads,
 ): Promise<Result<ApiAccountJSON | undefined, RepositoryError>> => {
   const id = refAccountId(ref);
   const presented =
     ref.kind === "LocalAccount"
-      ? presentedAccounts(env, identity, viewerId, [ref.account], [])
+      ? presentedAccounts(env, identity, viewerId, [ref.account], [], undefined, localReads)
       : presentedAccounts(env, identity, viewerId, [], [ref.actor]);
   return (await documentsWhere(presented, notHidden)).map((documents) => documents.get(id));
 };

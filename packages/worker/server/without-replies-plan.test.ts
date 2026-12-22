@@ -8,13 +8,16 @@ import {
   listPublicStatuses,
 } from "./status-timeline-store";
 
-const PlanRow = z.object({ detail: z.string() });
+const PlanRow = z.object({ parent: z.number(), detail: z.string() });
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** The plan of the first statement `run` sends that reads `table`, with its binds. */
+/**
+ * The plan of the first statement `run` sends that reads `table`, with its
+ * binds: the statement's own steps, without those of its subqueries.
+ */
 const planOf = async (table: string, run: () => Promise<unknown>): Promise<string[]> => {
   const prepare = env.DB.prepare.bind(env.DB);
   const sent: { sql: string; binds: unknown[] }[] = [];
@@ -39,7 +42,7 @@ const planOf = async (table: string, run: () => Promise<unknown>): Promise<strin
   return z
     .array(PlanRow)
     .parse(results)
-    .map((row) => row.detail);
+    .flatMap((row) => (row.parent === 0 ? [row.detail] : []));
 };
 
 const filters: AccountStatusFilters = {

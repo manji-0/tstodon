@@ -22,7 +22,7 @@ import {
   newestFirst,
   readPageInWindows,
 } from "./id-cursor";
-import { hydrateStatusRows, statusSelect } from "./status-store";
+import { hydrateStatusRows, STATUS_PAGE_SELECT } from "./status-store";
 
 /** Authors silenced or suspended by an admin are hidden from public surfaces. */
 export const MODERATED_ACCOUNTS_SQL = `AND account_id NOT IN (SELECT account_id FROM account_moderation)`;
@@ -68,7 +68,7 @@ export const listPublicStatuses = async (
     const media = onlyMedia ? WITH_MEDIA_SQL : "";
     const { results } = await db
       .prepare(
-        `SELECT ${statusSelect} FROM statuses WHERE kind = 'LocalNote' AND visibility = 'public'
+        `SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE kind = 'LocalNote' AND visibility = 'public'
          AND ${WITHOUT_REPLIES_SQL} ${MODERATED_ACCOUNTS_SQL}
          AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL} ${media} ${where} ${order} LIMIT ?`,
       )
@@ -148,7 +148,10 @@ const homeStatusRows = async (
   // whom it keeps one, none from a member of an exclusive list, and the
   // follow's languages. A followed hashtag's public notes as
   // `filter_from_tags?`, which has none of those rules.
-  const sql = `SELECT ${statusSelect} FROM statuses
+  // The page's ids are picked first: that sorts every candidate of the
+  // window, and only the page's rows are to read their media.
+  const sql = `SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
+       SELECT id FROM statuses
        WHERE (account_id = ? OR (account_id IN (
          SELECT target_account_id FROM follows WHERE follower_account_id = ? AND kind = 'Accepted'
        ) AND (visibility NOT IN ('direct', 'limited') OR EXISTS (
@@ -159,7 +162,7 @@ const homeStatusRows = async (
        ${suppressed}
        ${reblogs.sql}
        ${mentions.sql}
-       ${where} ${order} LIMIT ?`;
+       ${where} ${order} LIMIT ?) ${order}`;
   const { results } = await db
     .prepare(sql)
     .bind(
@@ -234,7 +237,7 @@ export const listAccountStatusesFiltered = async (
           }
         : { sql: "statuses", binds: [], order };
     const reblogs = reblogOfShownAuthorSql(viewer, nowIso());
-    const sql = `SELECT ${statusSelect} FROM ${source.sql}
+    const sql = `SELECT ${STATUS_PAGE_SELECT} FROM ${source.sql}
          WHERE account_id = ?
            AND (account_id = ? OR (
              NOT EXISTS (

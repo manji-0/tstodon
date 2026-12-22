@@ -1,7 +1,14 @@
 import { type CollectionItemState, RemoteCollection } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
-import { jsonStringArray, parseRows, type RepositoryError, runD1, sqlInJsonEach } from "./d1";
+import {
+  jsonStringArray,
+  parseRows,
+  type RepositoryError,
+  runD1,
+  sqlInJsonEach,
+  toRepositoryError,
+} from "./d1";
 import { newEntityId } from "./ids";
 import { RemoteAccountId } from "./remote-account-id";
 
@@ -201,6 +208,8 @@ export type RemoteCollectionFields = Readonly<{
   tagName: string | null;
 }>;
 
+const StoredIdRow = z.object({ id: z.string() });
+
 /**
  * `find_or_initialize_by(uri:)` and `update!`: the collection's id, and the
  * collection as it was (none when it is new).
@@ -216,9 +225,8 @@ export const upsertRemoteCollection = async (
   if (before.isErr()) {
     return err(before.error);
   }
-  const id = before.value?.id ?? newEntityId();
-  const written = await runD1(() =>
-    db
+  const written = await runD1(async () => {
+    const { results } = await db
       .prepare(
         `INSERT INTO remote_collections
            (id, actor_uri, uri, url, name, description_html, language, sensitive, discoverable,
@@ -226,10 +234,11 @@ export const upsertRemoteCollection = async (
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)
          ON CONFLICT (uri) DO UPDATE SET url = ?4, name = ?5, description_html = ?6, language = ?7,
            sensitive = ?8, discoverable = ?9, original_number_of_items = ?10, tag_name = ?11,
-           updated_at = ?12`,
+           updated_at = ?12
+         RETURNING id`,
       )
       .bind(
-        id,
+        before.value?.id ?? newEntityId(),
         fields.actorUri,
         fields.uri,
         fields.url,
@@ -242,16 +251,24 @@ export const upsertRemoteCollection = async (
         fields.tagName,
         at,
       )
-      .run(),
+      .all();
+    // The stored row's id: another delivery may have stored the collection since the read above.
+    return parseRows(StoredIdRow, results).map((row) => row.id);
+  });
+  return written.andThen(([id]) =>
+    id === undefined
+      ? err(toRepositoryError("storing a remote collection returned no id"))
+      : ok({ id, before: before.value }),
   );
-  return written.map(() => ({ id, before: before.value }));
 };
 
 /**
  * `collection_items.where.not(uri: item_uris).delete_all`. An item with no
  * uri, a local account's accepted `FeatureRequest` the owner's item will
- * name, stays while the list names any item (`NOT IN` is not true for NULL),
- * and goes when it names none, as Rails writes an empty list `NOT (1=0)`.
+ * name, stays. Unlike Mastodon, whose Rails writes an empty list `NOT (1=0)`,
+ * it stays when the list names none too: the owner's `Add` of the collection
+ * is written before the request is accepted, lists nothing, and may arrive
+ * after it.
  */
 export const deleteRemoteItemsExcept = async (
   db: D1Database,
@@ -262,7 +279,8 @@ export const deleteRemoteItemsExcept = async (
     await db
       .prepare(
         `DELETE FROM remote_collection_items
-         WHERE collection_id = ? AND uri NOT IN (SELECT value FROM json_each(?))`,
+         WHERE collection_id = ? AND uri IS NOT NULL
+           AND uri NOT IN (SELECT value FROM json_each(?))`,
       )
       .bind(collectionId, jsonStringArray(uris))
       .run();

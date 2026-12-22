@@ -185,17 +185,16 @@ export const getV1AccountsByIdStatuses = async (
   if (!account.value) {
     return remoteAccountStatuses(c, identity.value, viewerId, id, pinned, filters);
   }
-  const presentation = await accountRefPresentation(c.env, localRef(identity.value, account.value));
+  const [presentation, statuses] = await Promise.all([
+    accountRefPresentation(c.env, localRef(identity.value, account.value)),
+    listAccountStatusesFiltered(c.env.DB, account.value.id, viewerId, { ...filters, pinned }),
+  ]);
   if (presentation.isErr()) {
     return jsonRepositoryError(c, presentation.error.message);
   }
   if (!AccountPresentation.available(presentation.value)) {
     return c.json([]);
   }
-  const statuses = await listAccountStatusesFiltered(c.env.DB, account.value.id, viewerId, {
-    ...filters,
-    pinned,
-  });
   if (statuses.isErr()) {
     return jsonRepositoryError(c, statuses.error.message);
   }

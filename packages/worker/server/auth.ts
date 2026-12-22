@@ -34,12 +34,14 @@ export type AuthContext =
   | Readonly<{ kind: "Anonymous" }>
   /** A client_credentials token: the app, acting for no one. */
   | Readonly<{ kind: "Application"; token: AccessToken }>
-  | Readonly<{ kind: "Account"; account: LocalAccount; role: FediRoleValue; token: AccessToken }>;
+  | (Readonly<{ kind: "Account" }> & AuthenticatedSession);
 
 export type AuthenticatedSession = Readonly<{
   account: LocalAccount;
   role: FediRoleValue;
   token: AccessToken;
+  /** Whether the account moved away, which bars it from acting (`requireFunctionalUser`). */
+  moved: boolean;
 }>;
 
 export const bearerToken = (request: Request): string | undefined => {
@@ -69,6 +71,7 @@ const TokenRowSchema = z.object({
   auth_role: z.string().nullable(),
   web_session_id: z.string().nullable(),
   web_session_expires_at: z.number().nullable(),
+  moved_account_id: z.string().nullable(),
 });
 
 /**
@@ -184,6 +187,7 @@ const lookUpToken = async (request: Request, env: Env): Promise<Result<AuthConte
     account: accountRow.value,
     role: roleFromAuthUser(row.auth_role),
     token,
+    moved: row.moved_account_id !== null,
   });
 };
 
@@ -199,7 +203,8 @@ export const requireSession = async (
     // An app-only token, like no token, has no user to act for.
     return err({ kind: "MissingToken" });
   }
-  return ok({ account: auth.value.account, role: auth.value.role, token: auth.value.token });
+  const { account, role, token, moved } = auth.value;
+  return ok({ account, role, token, moved });
 };
 
 export const requireAccount = async (
