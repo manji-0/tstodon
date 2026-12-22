@@ -127,14 +127,20 @@ const deliverScreened = async (
   contracts: NotifyContracts,
   input: NewNotification,
 ): Promise<Result<void, RepositoryError>> => {
-  const disposition = POLICY_EXEMPT_KINDS.includes(input.kind)
-    ? ok("accept" as const)
-    : await contracts.resolveDisposition({
-        recipientId: input.accountId,
-        senderId: input.fromAccountId,
-        kind: input.kind,
-        statusId: input.statusId,
-      });
+  // Independent reads: concurrent, so they share their D1 rounds.
+  const [disposition, muted] = await Promise.all([
+    POLICY_EXEMPT_KINDS.includes(input.kind)
+      ? ok("accept" as const)
+      : contracts.resolveDisposition({
+          recipientId: input.accountId,
+          senderId: input.fromAccountId,
+          kind: input.kind,
+          statusId: input.statusId,
+        }),
+    input.statusId
+      ? contracts.findMutedThreadStatusIds(input.accountId, [input.statusId])
+      : ok(new Set<string>()),
+  ]);
   if (disposition.isErr()) {
     return err(disposition.error);
   }
@@ -143,14 +149,11 @@ const deliverScreened = async (
   }
   // As Mastodon's NotifyService: nothing about a status in a conversation the
   // recipient muted, so the list, groups, unread count, and push all agree.
-  if (input.statusId) {
-    const muted = await contracts.findMutedThreadStatusIds(input.accountId, [input.statusId]);
-    if (muted.isErr()) {
-      return err(muted.error);
-    }
-    if (muted.value.has(input.statusId)) {
-      return dropped(contracts, input);
-    }
+  if (muted.isErr()) {
+    return err(muted.error);
+  }
+  if (input.statusId && muted.value.has(input.statusId)) {
+    return dropped(contracts, input);
   }
   return recordNotification(contracts, input, disposition.value);
 };

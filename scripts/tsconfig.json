@@ -6,5 +6,5 @@
     "checkJs": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["*.mjs"]
+  "include": ["*.mjs", "compare/*.mjs"]
 }
