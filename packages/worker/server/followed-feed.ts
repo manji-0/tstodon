@@ -1,5 +1,5 @@
 import { SUPPRESSED_ACCOUNT_IDS_SQL, SUPPRESSED_ACTOR_URIS_SQL } from "./block-mute-store";
-import { DOMAIN_RESTRICTED_ACTORS_SQL, DOMAIN_SUSPENDED_ACTORS_SQL } from "./domain-hidden-actors";
+import { domainRestrictedActorSql, domainSuspendedActorSql } from "./domain-hidden-actors";
 import { type IdCursor, idCursorBounds } from "./id-cursor";
 import { ENTITY_ID_DIGITS } from "./ids";
 import type { ListRepliesPolicy } from "./list-store";
@@ -50,7 +50,7 @@ export const reblogOfShownAuthorSql = (viewerId: string, now: string): SqlFragme
     sql: `COALESCE((SELECT t.account_id FROM statuses t WHERE t.id = statuses.reblog_of_id), '')
           NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
         AND ${remoteAuthor} NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-        AND ${remoteAuthor} NOT IN ${DOMAIN_SUSPENDED_ACTORS_SQL}`,
+        AND NOT ${domainSuspendedActorSql(remoteAuthor)}`,
     binds: [viewerId, viewerId, viewerId, now, viewerId, viewerId, viewerId, now, viewerId],
   };
 };
@@ -165,7 +165,10 @@ const FOLLOWED_TAG_SIDES = {
   Local: {
     tags: "local_status_tags",
     notes: "statuses",
-    shown: "+n.kind = 'LocalNote' AND +n.visibility = 'public' AND n.account_id NOT IN hidden",
+    shown: (): SqlFragment => ({
+      sql: "+n.kind = 'LocalNote' AND +n.visibility = 'public' AND n.account_id NOT IN hidden",
+      binds: [],
+    }),
     /**
      * The authors home leaves out ({@link SUPPRESSED_ACCOUNT_IDS_SQL}) and
      * those the instance limits. Members of the viewer's exclusive lists
@@ -180,18 +183,21 @@ const FOLLOWED_TAG_SIDES = {
   Remote: {
     tags: "remote_status_tags",
     notes: "remote_statuses",
-    shown: "+n.visibility = 'public' AND n.actor_uri NOT IN hidden",
+    /** Not on a domain the viewer blocks or the instance limits, nor by a `hidden` actor. */
+    shown: (viewerId: string): SqlFragment => ({
+      sql: `+n.visibility = 'public' AND n.actor_uri NOT IN hidden
+        AND NOT ${domainRestrictedActorSql("n.actor_uri")}`,
+      binds: [viewerId],
+    }),
     /**
-     * The actors the viewer blocks or mutes or that block it, and those on a
-     * domain it blocks or the instance limits. Followed actors stay: the
+     * The actors the viewer blocks or mutes or that block it. Followed actors stay: the
      * hashtag brings their notes the followed-actor query leaves out (an
      * exclusive list's, a reply to a stranger's, another language's), and
      * home drops the notes both queries list once.
      */
     hidden: (viewerId: string, now: string): SqlFragment => ({
-      sql: `SELECT * FROM ${SUPPRESSED_ACTOR_URIS_SQL}
-        UNION SELECT * FROM ${DOMAIN_RESTRICTED_ACTORS_SQL}`,
-      binds: [viewerId, viewerId, viewerId, now, viewerId],
+      sql: `SELECT * FROM ${SUPPRESSED_ACTOR_URIS_SQL}`,
+      binds: [viewerId, viewerId, viewerId, now],
     }),
   },
 } as const;
@@ -347,7 +353,8 @@ export const followedTagNoteIdsSql = (
   cursor: IdCursor,
   horizon: string | undefined,
 ): SqlFragment => {
-  const { tags, notes, shown } = FOLLOWED_TAG_SIDES[side];
+  const { tags, notes } = FOLLOWED_TAG_SIDES[side];
+  const shown = FOLLOWED_TAG_SIDES[side].shown(viewerId);
   const hidden = FOLLOWED_TAG_SIDES[side].hidden(viewerId, now);
   const { bounds, sql: within } = tagIndexBounds(cursor, horizon !== undefined);
   const { onlyId } = idCursorBounds(cursor);
@@ -360,7 +367,7 @@ export const followedTagNoteIdsSql = (
       SELECT DISTINCT t.status_id FROM ft
       CROSS JOIN ${tags} t
       CROSS JOIN ${notes} n ON n.id = t.status_id
-      WHERE t.tag = ft.tag_name AND ${within} AND ${shown}
+      WHERE t.tag = ft.tag_name AND ${within} AND ${shown.sql}
     )`,
     binds: [
       viewerId,
@@ -368,6 +375,7 @@ export const followedTagNoteIdsSql = (
       ...bounds,
       horizon ?? "",
       ...hidden.binds,
+      ...shown.binds,
     ],
   };
 };

@@ -11,7 +11,7 @@ import { findAccountByUsername } from "./account-store";
 import { SUPPRESSED_ACCOUNT_IDS_SQL, SUPPRESSED_ACTOR_URIS_SQL } from "./block-mute-store";
 import { nowIso } from "./clock";
 import { D1_MAX_BOUND_PARAMETERS, parseRows, type RepositoryError, runD1 } from "./d1";
-import { DOMAIN_RESTRICTED_ACTORS_SQL, DOMAIN_SUSPENDED_ACTORS_SQL } from "./domain-hidden-actors";
+import { domainRestrictedActorSql, domainSuspendedActorSql } from "./domain-hidden-actors";
 import { findRemoteActorByHandle } from "./remote-actor-store";
 import { SILENCED_UNFOLLOWED_OR_SUSPENDED_SQL } from "./status-timeline-store";
 
@@ -297,9 +297,9 @@ const REMOTE_SHOWN_SQL = `(
     ))
   )
   AND r.actor_uri NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-  AND r.actor_uri NOT IN ${DOMAIN_SUSPENDED_ACTORS_SQL}
+  AND NOT ${domainSuspendedActorSql("r.actor_uri")}
   AND (
-    r.actor_uri NOT IN ${DOMAIN_RESTRICTED_ACTORS_SQL}
+    NOT ${domainRestrictedActorSql("r.actor_uri")}
     OR EXISTS (
       SELECT 1 FROM outbound_follows o
       WHERE o.account_id = ? AND o.actor_uri = r.actor_uri AND o.state = 'Accepted'

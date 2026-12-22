@@ -89,8 +89,9 @@ const listAuthorizableRequesters = async (
            WHERE f.target_account_id = ? AND f.remote_request_kind = 'Queued'
              AND f.remote_actor_uri NOT IN (
                SELECT actor_uri FROM remote_actor_moderation WHERE moderation IN ('Silenced', 'Suspended'))
-             AND f.remote_actor_uri NOT IN (
-               SELECT actor_uri FROM remote_actor_domain_rules WHERE severity IN ('silence', 'suspend'))
+             AND NOT EXISTS (
+               SELECT 1 FROM remote_actor_rules x
+               WHERE x.actor_uri = f.remote_actor_uri AND x.severity IN ('silence', 'suspend'))
            LIMIT ?`,
       )
       .bind(accountId, limit),

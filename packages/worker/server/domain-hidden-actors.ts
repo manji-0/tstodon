@@ -1,30 +1,42 @@
 /**
- * SQL fragments selecting the remote actors whose domain a viewer must not see
- * statuses from, so a timeline query leaves them out before its `LIMIT`. Both
- * take the viewer id once (`''` for an anonymous viewer). A hostname without
- * its port is matched, so a block on `peer.test` covers `peer.test:8792` too.
- * The viewer's own block and an instance rule both name either the account
- * domain (`remote_actors.host`) or the actor URI's host (`uri_host`), as
- * `RemoteActor.onAnyHost`. The viewer's block names that exact host, as
- * Mastodon's `domain_blocking?`; an instance rule also covers its subdomains,
- * each host following its most specific rule (`remote_actor_domain_rules`). An admin's silence or suspension of a single actor hides
- * it like its domain's.
+ * SQL conditions for whether a viewer must not see statuses of the remote
+ * actor a column names, so a timeline query leaves them out before its
+ * `LIMIT`. Each takes the viewer id once (`''` for an anonymous viewer). A
+ * hostname without its port is matched, so a block on `peer.test` covers
+ * `peer.test:8792` too. The viewer's own block and an instance rule both name
+ * either the account domain (`remote_actors.host`) or the actor URI's host
+ * (`uri_host`), as `RemoteActor.onAnyHost`. The viewer's block names that
+ * exact host, as Mastodon's `domain_blocking?`; an instance rule also covers
+ * its subdomains, each host following its most specific rule. An admin's
+ * silence or suspension of a single actor hides it like its domain's.
+ *
+ * The rules are read for the row's actor (`remote_actor_rules`), not listed:
+ * a list holds every actor of every blocked domain, whatever the page shows.
+ * An instance that blocks no domain skips them after one read.
  */
-const hiddenActorsSql = (severities: string, moderations: string): string => `(
-  SELECT r.actor_uri FROM remote_actors r
-  JOIN (SELECT lower(domain) AS host FROM account_domain_blocks WHERE account_id = ?) b
-    ON r.host = b.host OR r.uri_host = b.host
-  UNION
-  SELECT actor_uri FROM remote_actor_domain_rules WHERE severity IN (${severities})
-  UNION
-  SELECT actor_uri FROM remote_actor_moderation WHERE moderation IN (${moderations})
+const hiddenActorSql =
+  (severities: string, moderations: string) =>
+  (actorUri: string): string =>
+    `(
+  EXISTS (
+    SELECT 1 FROM remote_actors hidden_actor
+    CROSS JOIN account_domain_blocks hidden_domain
+      ON hidden_domain.account_id = ?
+        AND hidden_domain.domain IN (hidden_actor.host, hidden_actor.uri_host)
+    WHERE hidden_actor.actor_uri = ${actorUri}
+  )
+  OR (EXISTS (SELECT 1 FROM domain_blocks) AND EXISTS (
+    SELECT 1 FROM remote_actor_rules hidden_rule
+    WHERE hidden_rule.actor_uri = ${actorUri} AND hidden_rule.severity IN (${severities})
+  ))
+  OR ${actorUri} IN (SELECT actor_uri FROM remote_actor_moderation WHERE moderation IN (${moderations}))
 )`;
 
-/** Domains the viewer blocks or the instance silences or suspends: public surfaces. */
-export const DOMAIN_RESTRICTED_ACTORS_SQL = hiddenActorsSql(
+/** On a domain the viewer blocks or the instance silences or suspends: public surfaces. */
+export const domainRestrictedActorSql = hiddenActorSql(
   "'silence', 'suspend'",
   "'Silenced', 'Suspended'",
 );
 
-/** Domains the viewer blocks or the instance suspends: followers still see silenced ones. */
-export const DOMAIN_SUSPENDED_ACTORS_SQL = hiddenActorsSql("'suspend'", "'Suspended'");
+/** On a domain the viewer blocks or the instance suspends: followers still see silenced ones. */
+export const domainSuspendedActorSql = hiddenActorSql("'suspend'", "'Suspended'");

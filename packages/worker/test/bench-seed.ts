@@ -16,6 +16,8 @@ export type BenchShape = Readonly<{
   localAccounts: number;
   remoteActors: number;
   remoteDomains: number;
+  /** Instance domain blocks, alternately silences and suspensions; one in fifty names a known domain. */
+  domainBlocks: number;
   localStatuses: number;
   remoteStatuses: number;
   /** Local accounts each local account follows, besides the celebrity. */
@@ -40,6 +42,7 @@ export const benchShape = (scale: number): BenchShape => {
     localAccounts: n(2_000, 60),
     remoteActors: n(20_000, 200),
     remoteDomains: n(400, 10),
+    domainBlocks: n(1_000, 50),
     localStatuses: n(200_000, 2_000),
     remoteStatuses: n(300_000, 3_000),
     followsPerAccount: Math.min(100, n(2_000, 60) - 3),
@@ -167,6 +170,15 @@ export const seedBench = async (scale: number, analyze = false): Promise<BenchSe
       'https://r' || (n % ${D}) || '.bench.example/inbox', 'Remote ' || n, ${iso(`${end}`)}
     FROM s`,
   );
+
+  // An imported blocklist: mostly servers nobody here has met. Domain 0 is
+  // never blocked, and the known ones are spread over the rest.
+  await env.DB.prepare(`${series(1, shape.domainBlocks)}
+    INSERT INTO domain_blocks (id, domain, severity, created_at, updated_at)
+    SELECT 'bench-block-' || n,
+      CASE WHEN n % 50 = 0 THEN 'r' || ((n / 50) * 19 % ${D}) || '.bench.example' ELSE 'blocked' || n || '.example' END,
+      CASE WHEN (n / 50 + n) % 2 = 0 THEN 'suspend' ELSE 'silence' END, ${iso(`${start}`)}, ${iso(`${start}`)}
+    FROM s`).run();
 
   // Local follows: everyone follows the celebrity, every account follows
   // `followsPerAccount` others, spread by two co-prime strides.

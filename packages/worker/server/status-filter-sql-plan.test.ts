@@ -94,12 +94,14 @@ describe("the status filter's plans", () => {
     expect(details).toContainEqual(
       expect.stringMatching(/^SEARCH r USING INDEX \S+ \(id=\?\)( LEFT-JOIN)?$/),
     );
-    // The checks of the author's flag and the viewer's library seek by key;
-    // `remote_actor_domain_rules` is the instance rules' view, read once.
+    // The checks of the author's flag, the viewer's library and the instance
+    // rules over the author seek by key; `walk` holds one actor's host keys,
+    // and `EXISTS (SELECT 1 FROM domain_blocks)` stops at one row.
     expect(
       details.filter(
         (detail) =>
-          detail.startsWith("SCAN ") && !/VIRTUAL TABLE|remote_actor_domain_rules/.test(detail),
+          detail.startsWith("SCAN ") &&
+          !/VIRTUAL TABLE|CONSTANT ROW|SCAN (walk$|domain_blocks\b)/.test(detail),
       ),
     ).toEqual([]);
     const unordered = await planOf("status_search", run, (sql) =>

@@ -17,7 +17,7 @@ import {
 import { type IdCursor, idCursorFragment } from "./id-cursor";
 import { feedFollowSql, type FollowedFeed, mentionsBlockedOrMutedSql } from "./followed-feed";
 import { SUPPRESSED_ACCOUNT_IDS_SQL, SUPPRESSED_ACTOR_URIS_SQL } from "./block-mute-store";
-import { DOMAIN_SUSPENDED_ACTORS_SQL } from "./domain-hidden-actors";
+import { domainSuspendedActorSql } from "./domain-hidden-actors";
 import { visibilitySql } from "./sql-enums";
 import { CountedRow, queryTyped } from "./typed-sql";
 
@@ -162,8 +162,8 @@ export const listFollowedRemoteBoosts = async (
              AND (ls.id IS NULL OR ls.account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL})
              AND b.actor_uri NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
              AND COALESCE(rs.actor_uri, '') NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-             AND b.actor_uri NOT IN ${DOMAIN_SUSPENDED_ACTORS_SQL}
-             AND COALESCE(rs.actor_uri, '') NOT IN ${DOMAIN_SUSPENDED_ACTORS_SQL}
+             AND NOT ${domainSuspendedActorSql("b.actor_uri")}
+             AND NOT ${domainSuspendedActorSql("COALESCE(rs.actor_uri, '')")}
              AND NOT ${mentions.sql}
          ) WHERE 1 = 1 ${where} ${order} LIMIT ?`,
       )
@@ -228,7 +228,7 @@ export const listActorRemoteBoosts = async (
              AND ${BOOSTABLE_TARGET_SQL}
              AND (ls.id IS NULL OR ls.account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL})
              AND COALESCE(rs.actor_uri, '') NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-             AND COALESCE(rs.actor_uri, '') NOT IN ${DOMAIN_SUSPENDED_ACTORS_SQL}
+             AND NOT ${domainSuspendedActorSql("COALESCE(rs.actor_uri, '')")}
          ) WHERE 1 = 1 ${where} ${order} LIMIT ?`,
       )
       .bind(
