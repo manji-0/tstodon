@@ -66,8 +66,9 @@ members AS MATERIALIZED (
           AND ra.actor_uri NOT IN (
             SELECT actor_uri FROM remote_actor_moderation WHERE moderation = 'Suspended'
           )
-          AND ra.actor_uri NOT IN (
-            SELECT actor_uri FROM remote_actor_domain_rules WHERE severity = 'suspend'
+          AND NOT EXISTS (
+            SELECT 1 FROM remote_actor_rules x
+            WHERE x.actor_uri = ra.actor_uri AND x.severity = 'suspend'
           )
           AND (json_array_length($4) = 0 OR ra.uri_host IN (SELECT value FROM json_each($4)))
           AND (json_array_length($4) = 0 OR EXISTS (

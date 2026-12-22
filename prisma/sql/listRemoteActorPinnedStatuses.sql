@@ -16,8 +16,9 @@ WHERE p.actor_uri = $1 AND s.visibility IN ('public', 'unlisted')
     WHERE host IN (SELECT lower(domain) FROM account_domain_blocks WHERE account_id = $2)
       OR uri_host IN (SELECT lower(domain) FROM account_domain_blocks WHERE account_id = $2)
   )
-  AND s.actor_uri NOT IN (
-    SELECT actor_uri FROM remote_actor_domain_rules WHERE severity = 'suspend'
+  AND NOT EXISTS (
+    SELECT 1 FROM remote_actor_rules x
+    WHERE x.actor_uri = s.actor_uri AND x.severity = 'suspend'
   )
   -- The profile's other filters, as `AccountStatusesFilter` applies them to pins.
   AND ($3 = 0 OR s.in_reply_to_uri IS NULL OR s.in_reply_to_actor_uri = s.actor_uri)

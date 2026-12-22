@@ -6,7 +6,7 @@ import { okValues, type RepositoryError, runD1 } from "./d1";
 import type { AccountStatusFilters, StatusCursor } from "./status-timeline-store";
 import type { TagStatusFilters } from "./status-discovery-store";
 import { idCursorFragment, type IdCursor } from "./id-cursor";
-import { DOMAIN_RESTRICTED_ACTORS_SQL, DOMAIN_SUSPENDED_ACTORS_SQL } from "./domain-hidden-actors";
+import { domainRestrictedActorSql, domainSuspendedActorSql } from "./domain-hidden-actors";
 import {
   feedFollowSql,
   feedRepliesSql,
@@ -54,7 +54,7 @@ export const listRemoteDirectStatusesForAccount = async (
          WHERE m.account_id = ? AND m.silent = 0
            AND (s.visibility = 'direct' OR s.limited_from_direct <> 0)
            AND s.actor_uri NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-           AND s.actor_uri NOT IN ${DOMAIN_RESTRICTED_ACTORS_SQL}
+           AND NOT ${domainRestrictedActorSql("s.actor_uri")}
            AND NOT EXISTS (
              SELECT 1 FROM withheld_conversation_statuses w
              WHERE w.account_id = m.account_id AND w.status_id = m.status_id
@@ -119,7 +119,7 @@ export const listFollowedRemoteStatuses = async (
                AND s.language NOT IN (SELECT value FROM json_each(f.languages_json))
              )
              AND s.actor_uri NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-             AND s.actor_uri NOT IN ${DOMAIN_SUSPENDED_ACTORS_SQL}
+             AND NOT ${domainSuspendedActorSql("s.actor_uri")}
              AND NOT ${mentions.sql}
          ) s WHERE 1 = 1 ${where} ${order} LIMIT ?`,
       )
@@ -171,7 +171,7 @@ export const listFollowedTagRemoteStatuses = async (
            SELECT s.* FROM remote_statuses s
            WHERE s.id IN ${tagged.sql}
              AND s.actor_uri NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-             AND s.actor_uri NOT IN ${DOMAIN_RESTRICTED_ACTORS_SQL}
+             AND NOT ${domainRestrictedActorSql("s.actor_uri")}
              AND NOT ${mentions.sql}
          ) s WHERE 1 = 1 ${where} ${order} LIMIT ?`,
       )
@@ -229,7 +229,7 @@ export const listActorRemoteStatuses = async (
              AND (? = '' OR EXISTS (
                SELECT 1 FROM remote_status_tags t WHERE t.status_id = s.id AND t.tag = ?
              ))
-             AND s.actor_uri NOT IN ${DOMAIN_SUSPENDED_ACTORS_SQL}
+             AND NOT ${domainSuspendedActorSql("s.actor_uri")}
          ) s WHERE 1 = 1 ${where} ${order} LIMIT ?`,
       )
       .bind(
@@ -295,20 +295,10 @@ export const listPublicRemoteStatuses = async (
              SELECT target_actor_uri FROM mutes
                WHERE account_id = ? AND (expires_at IS NULL OR expires_at > ?)
            )
-           AND actor_uri NOT IN (
-             SELECT actor_uri FROM remote_actors
-             WHERE host IN (SELECT lower(domain) FROM account_domain_blocks WHERE account_id = ?)
-               OR uri_host IN (SELECT lower(domain) FROM account_domain_blocks WHERE account_id = ?)
-           )
-           AND actor_uri NOT IN (
-             SELECT actor_uri FROM remote_actor_domain_rules WHERE severity IN ('silence', 'suspend')
-           )
-           AND actor_uri NOT IN (
-             SELECT actor_uri FROM remote_actor_moderation WHERE moderation IS NOT NULL
-           )
+           AND NOT ${domainRestrictedActorSql("s.actor_uri")}
            ${where} ${order} LIMIT ?`,
       )
-      .bind(onlyMedia ? 1 : 0, viewer, viewer, viewer, nowIso(), viewer, viewer, ...binds, limit)
+      .bind(onlyMedia ? 1 : 0, viewer, viewer, viewer, nowIso(), viewer, ...binds, limit)
       .all();
     return okValues(
       (results ?? []).map((raw) =>
@@ -337,7 +327,7 @@ export const listTagRemoteStatuses = async (
       "t0.tag = ?",
       "s.visibility = 'public'",
       `s.actor_uri NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}`,
-      `s.actor_uri NOT IN ${DOMAIN_RESTRICTED_ACTORS_SQL}`,
+      `NOT ${domainRestrictedActorSql("s.actor_uri")}`,
     ];
     const viewer = viewerId ?? "";
     const binds: string[] = [
@@ -407,7 +397,7 @@ export const listLinkRemoteStatuses = async (
         `SELECT ${REMOTE_STATUS_SELECT} FROM remote_statuses s
          WHERE s.card_url = ? AND s.visibility = 'public'
            AND s.actor_uri NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-           AND s.actor_uri NOT IN ${DOMAIN_RESTRICTED_ACTORS_SQL}
+           AND NOT ${domainRestrictedActorSql("s.actor_uri")}
            ${where} ${order} LIMIT ?`,
       )
       .bind(url, viewer, viewer, viewer, nowIso(), viewer, ...binds, limit)

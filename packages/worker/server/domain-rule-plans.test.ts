@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { Hostname } from "@tstodon/domain";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
-import { DOMAIN_RESTRICTED_ACTORS_SQL } from "./domain-hidden-actors";
+import { domainRestrictedActorSql } from "./domain-hidden-actors";
 import {
   clearRemoteMediaForDomain,
   listKnownRemoteInboxes,
@@ -26,28 +26,61 @@ const plan = async (typed: TypedSqlLike): Promise<string[]> => {
 const range = hostKeyRange(Hostname.ofAuthority("example.com"));
 
 /**
- * A domain rule covers its subdomains through `remote_actor_domain_rules`
- * (`host_keys`): each rule is read once and the actors it covers are one
- * range of a host key index, so no statement reads every actor or every rule
- * per actor to apply them.
+ * A domain rule covers its subdomains by host key (`host_keys`). A statement
+ * that asks about the actors of its rows reads each one's rules through
+ * `remote_actor_rules`; one that walks every actor reads
+ * `remote_actor_domain_rules`, which lists each rule's actors once.
  */
 describe("statements that apply instance domain rules", () => {
   it.each([
     [
-      "the hidden actors of a timeline",
-      { sql: `SELECT * FROM ${DOMAIN_RESTRICTED_ACTORS_SQL.replace("?", "$1")}`, values: [""] },
+      "a timeline",
+      {
+        sql: `SELECT s.id FROM remote_statuses s WHERE NOT ${domainRestrictedActorSql("s.actor_uri").replace("?", "$1")} ORDER BY s.id DESC LIMIT 20`,
+        values: [""],
+      },
     ],
     ["a note's replies", listOtherNoteReplies("1", "2", "https://example.com/notes/1", "", 20)],
     ["account search", searchRemoteActors("bob", "[]", 20, 0)],
-  ])("seeks the actors each rule covers by host key in %s", async (_, typed) => {
+  ])("seeks the rules over each row's actor in %s", async (_, typed) => {
     const details = await plan(typed);
 
-    // Account search reads every actor's name by design; the rules never scan.
-    expect(details.filter((detail) => /^SCAN (r|d|n|domain_blocks)\b/.test(detail))).toEqual([]);
-    expect(details).toContainEqual(expect.stringMatching(/USING INDEX idx_remote_actors_host_key/));
+    // `SCAN domain_blocks` is `EXISTS (SELECT 1 FROM domain_blocks)`, which stops at one row.
+    expect(details.filter((detail) => /^SCAN (r|d|n|l)\b/.test(detail))).toEqual([]);
     expect(details).toContainEqual(
-      expect.stringMatching(/USING INDEX idx_remote_actors_uri_host_key/),
+      expect.stringMatching(/^SEARCH r USING INDEX \S+ \(actor_uri=\?\)/),
     );
+    expect(details).toContainEqual(
+      expect.stringMatching(/^SEARCH d USING INDEX idx_domain_blocks_domain_key \(domain_key=\?\)/),
+    );
+  });
+
+  it("reads no more for a timeline when the instance blocks more domains", async () => {
+    const rowsRead = async (): Promise<number> => {
+      const { meta } = await env.DB.prepare(
+        `SELECT a.actor_uri FROM remote_actors a WHERE a.host LIKE 'rows%.rules-plan.example' AND NOT ${domainRestrictedActorSql("a.actor_uri")}`,
+      )
+        .bind("")
+        .all();
+      return meta.rows_read;
+    };
+    const series = "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 300)";
+    await env.DB.prepare(
+      `${series} INSERT INTO remote_actors (actor_uri, username, domain, inbox_uri, fetched_at)
+       SELECT 'https://rows' || n || '.rules-plan.example/u', 'u', 'rows' || n || '.rules-plan.example',
+         'https://rows' || n || '.rules-plan.example/inbox', '2026-01-01T00:00:00.000Z' FROM s LIMIT 20`,
+    ).run();
+    // With no block at all the rules are not read, so start from one.
+    await env.DB.prepare(
+      "INSERT INTO domain_blocks (id, domain, severity) VALUES ('rules-plan-0', 'blocked0.rules-plan.test', 'suspend')",
+    ).run();
+    const before = await rowsRead();
+    await env.DB.prepare(
+      `${series} INSERT INTO domain_blocks (id, domain, severity)
+       SELECT 'rules-plan-' || n, 'blocked' || n || '.rules-plan.test', 'suspend' FROM s`,
+    ).run();
+
+    expect(await rowsRead()).toBe(before);
   });
 
   it("walks the actors once for the known inboxes, and the rules by host key", async () => {

@@ -12,8 +12,9 @@ SELECT actor_uri, username, domain, inbox_uri, shared_inbox_uri, display_name, p
 FROM remote_actors
 WHERE instr(lower(username || '@' || domain), lower($1)) > 0
   AND actor_uri NOT IN (SELECT actor_uri FROM remote_actor_moderation WHERE moderation = 'Suspended')
-  AND actor_uri NOT IN (
-    SELECT actor_uri FROM remote_actor_domain_rules WHERE severity = 'suspend'
+  AND NOT EXISTS (
+    SELECT 1 FROM remote_actor_rules x
+    WHERE x.actor_uri = remote_actors.actor_uri AND x.severity = 'suspend'
   )
   AND (json_array_length($2) = 0 OR uri_host IN (SELECT value FROM json_each($2)))
   AND (json_array_length($2) = 0 OR EXISTS (

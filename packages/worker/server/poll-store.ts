@@ -253,7 +253,12 @@ export const deletePoll = async (
 ): Promise<Result<void, RepositoryError>> =>
   (
     await runD1Batch(db, [
-      db.prepare("UPDATE statuses SET poll_id = NULL WHERE poll_id = ?").bind(pollId),
+      // By the poll's note: `statuses.poll_id` has no index.
+      db
+        .prepare(
+          "UPDATE statuses SET poll_id = NULL WHERE id IN (SELECT status_id FROM polls WHERE id = ?)",
+        )
+        .bind(pollId),
       db.prepare("DELETE FROM poll_votes WHERE poll_id = ?").bind(pollId),
       db.prepare("DELETE FROM remote_poll_votes WHERE poll_id = ?").bind(pollId),
       db.prepare("DELETE FROM polls WHERE id = ?").bind(pollId),

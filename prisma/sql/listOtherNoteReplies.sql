@@ -34,8 +34,9 @@ FROM (
     AND r.actor_uri NOT IN (
       SELECT actor_uri FROM remote_actor_moderation WHERE moderation = 'Suspended'
     )
-    AND r.actor_uri NOT IN (
-      SELECT actor_uri FROM remote_actor_domain_rules WHERE severity = 'suspend'
+    AND NOT EXISTS (
+      SELECT 1 FROM remote_actor_rules x
+      WHERE x.actor_uri = r.actor_uri AND x.severity = 'suspend'
     )
   ORDER BY r.id
   LIMIT $5

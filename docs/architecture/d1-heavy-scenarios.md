@@ -401,6 +401,7 @@ At `--scale 1` the seed takes about 40 s. Every relation is a deterministic func
 | `accounts`                        |            2,000 | Every fifth one has its home stream open                                                              |
 | `remote_actors`                   |           20,001 | 400 domains with shared inboxes, plus one "hot" actor                                                 |
 | `statuses`                        |          200,000 | Over 30 days; 80% public, 10% unlisted, 7% private, 3% direct; every 20th a boost, every 10th a reply |
+| `domain_blocks`                   |            1,000 | Half silences, half suspensions; 20 name a known domain. Added after the results below                |
 | `remote_statuses`                 |          300,000 | Over the same 30 days; 10% with media                                                                 |
 | `follows`                         |          201,799 | Every account follows 100 others and the "celebrity" (account 2)                                      |
 | `remote_follows`                  |           39,990 | Every remote actor follows the celebrity and one other account: 22,000 followers for the celebrity    |
@@ -456,6 +457,29 @@ Wall time on Miniflare is noisy (p95 is up to 1.8 times p50), so read it only wh
 - **Mostly-NULL indexes.** With statistics, SQLite counts an indexed column's NULLs as one value, so it scanned instead of seeking two lookups: the reply count that `remote_statuses_insert_replies_count` keeps on every stored remote status (180,034 rows per inbox `Create`) and the quote lookup every rendered page makes (about 2,000 rows per lookup). Migrations 0015 and 0016 make those indexes partial (`analyzed-plans.test.ts`).
 - **Home fan-out page.** A `FanOutHome` page renders the entry for each follower with a home stream open, about 28 statements each, so a page of 20 made 562 and a batch of five 2,782, past the limit. `HOME_FAN_OUT_PAGE_SIZE` is now 3 (`home-fan-out-budget.test.ts`). The price is more pages: the celebrity's 400 streaming followers take 134 pages, not 20, and each page listed its followers again (about 2,200 of its 2,862 rows), so one post's fan-out read about 383,000 rows in total, not 155,000 (with statistics, 385,000 instead of 951,000, since each render also scanned the quotes before migration 0016).
 - **Home fan-out listing.** A fan-out now lists its followers once: its first job (`step: List`) lists up to `HOME_FAN_OUT_LIST_SIZE` (600) of them, tells the first page, and queues one `Accounts` job per other page with that page's account ids, which lists nothing. The celebrity's post reads about 120,000 rows instead of 386,000: the `List` step about 12,600 (it runs after the response, in the `POST` row; the listing alone is about 11,900 rows, since it probes every follower's streams instead of stopping after a page), and each of the 133 `Accounts` pages about 810 instead of 2,879 (107,792 rows in all, from 382,893). Statements stay at about 86 per page. `home-fan-out-budget.test.ts` fails on the old code: a fan-out over 4 pages read 7 rows per follower without a stream open, and now reads 4. The price is the full listing on a fan-out of one page, where the old query stopped at its page's end: an author with few streaming followers pays about 4 rows per follower instead of about 1. The indexes `follows (target_account_id, follower_account_id)`, `outbound_follows (actor_uri, account_id)` and `followed_tags (tag_name, account_id)` would make the listing seek instead (2,167 to 1,111 rows per page, measured before this change).
+
+### Domain blocks and indexes
+
+The dataset above first held no domain block, which hid a cost: every statement that leaves out the actors of blocked domains listed all of them (`remote_actor_domain_rules`), about 9,000 rows per statement with 1,000 blocks over 1,000 cached actors. No index helps a query that asks for the whole list. The statements now ask about the actor of each candidate row (`remote_actor_rules`, `server/domain-hidden-actors.ts`), a few seeks of `idx_domain_blocks_domain_key` each. Rows read, before (`79b8318a`) / after:
+
+| Request                           |    1,000 blocks |        No block |
+| --------------------------------- | --------------: | --------------: |
+| home                              |  41,567 / 7,864 |   4,517 / 4,937 |
+| home, following one quiet account |   8,929 / 4,522 |   2,392 / 2,641 |
+| public                            |  10,466 / 1,731 |   1,464 / 1,458 |
+| public remote                     |  10,308 / 1,573 |   1,300 / 1,294 |
+| tag (5% of statuses)              |  12,547 / 1,869 |   1,534 / 1,566 |
+| list                              |  22,419 / 6,325 |   3,901 / 4,184 |
+| inbox `Create`                    | 31,488 / 12,033 | 11,991 / 11,994 |
+
+An instance that blocks nothing pays for one more read per candidate, the viewer's own domain blocks. `domain-rule-plans.test.ts` checks that 300 more blocks add no row.
+
+The indexes were checked by planning each of the 1,900 statements the test suite prepares against the schema without each index in turn:
+
+- **Dropped.** Seven indexes changed no plan (migration `0021_index_tuning.sql`). A stored remote status writes one row less (inbox `Create`: 23 to 22).
+- **Added.** `notifications.collection_id` and `remote_collection_id` had no index, so deleting a collection read every notification. `foreign-key-indexes.test.ts` fails on any foreign key without one.
+- **Rewritten.** `deletePoll` found its status by `statuses.poll_id`, which has no index, and read every status. It now goes through the poll's `status_id`.
+- **Left.** The admin dashboard's remote status metrics filter on `published_at` alone and read every remote status. An index would cost a written row per stored remote status for a page few open.
 
 ### What the evidence settles
 
