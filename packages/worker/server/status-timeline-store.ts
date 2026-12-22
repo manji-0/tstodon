@@ -148,7 +148,10 @@ const homeStatusRows = async (
   // whom it keeps one, none from a member of an exclusive list, and the
   // follow's languages. A followed hashtag's public notes as
   // `filter_from_tags?`, which has none of those rules.
-  const sql = `SELECT ${STATUS_PAGE_SELECT} FROM statuses
+  // The page's ids are picked first: that sorts every candidate of the
+  // window, and only the page's rows are to read their media.
+  const sql = `SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
+       SELECT id FROM statuses
        WHERE (account_id = ? OR (account_id IN (
          SELECT target_account_id FROM follows WHERE follower_account_id = ? AND kind = 'Accepted'
        ) AND (visibility NOT IN ('direct', 'limited') OR EXISTS (
@@ -159,7 +162,7 @@ const homeStatusRows = async (
        ${suppressed}
        ${reblogs.sql}
        ${mentions.sql}
-       ${where} ${order} LIMIT ?`;
+       ${where} ${order} LIMIT ?) ${order}`;
   const { results } = await db
     .prepare(sql)
     .bind(
