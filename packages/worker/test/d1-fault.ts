@@ -2,8 +2,8 @@ import { env } from "cloudflare:test";
 
 /**
  * Every D1 statement that `fails` picks (by its SQL and bound values)
- * rejects as a D1 error while `run` runs, when it runs alone (`first`,
- * `all`, `raw`, `run`); other statements go through.
+ * rejects as a D1 error while `run` runs, alone (`first`, `all`, `raw`,
+ * `run`) or with the batch it is in; other statements go through.
  */
 export const failingStatements = async <T>(
   fails: (sql: string, params: ReadonlyArray<unknown>) => boolean,
@@ -13,19 +13,33 @@ export const failingStatements = async <T>(
   const originals = new Map(
     ["first", "all", "raw", "run"].map((name) => [name, Reflect.get(prototype, name)]),
   );
+  const picked = (statement: object): boolean => {
+    const sql: unknown = Reflect.get(statement, "statement");
+    const params: unknown = Reflect.get(statement, "params");
+    return typeof sql === "string" && Array.isArray(params) && fails(sql, params);
+  };
   for (const [name, original] of originals) {
     Reflect.set(prototype, name, function (this: object, ...args: unknown[]) {
-      const sql: unknown = Reflect.get(this, "statement");
-      const params: unknown = Reflect.get(this, "params");
-      if (typeof sql === "string" && Array.isArray(params) && fails(sql, params)) {
-        return Promise.reject(new Error("D1_ERROR: injected"));
-      }
-      return Reflect.apply(original, this, args);
+      return picked(this)
+        ? Promise.reject(new Error("D1_ERROR: injected"))
+        : Reflect.apply(original, this, args);
     });
   }
+  // On the prototype: the Worker's requests hold their own `DB` object.
+  const database: object = Object.getPrototypeOf(env.DB);
+  const batch: unknown = Reflect.get(database, "batch");
+  if (typeof batch !== "function") {
+    throw new Error("D1 has no batch");
+  }
+  Reflect.set(database, "batch", function (this: object, statements: D1PreparedStatement[]) {
+    return statements.some(picked)
+      ? Promise.reject(new Error("D1_ERROR: injected"))
+      : Reflect.apply(batch, this, [statements]);
+  });
   try {
     return await run();
   } finally {
+    Reflect.set(database, "batch", batch);
     for (const [name, original] of originals) {
       Reflect.set(prototype, name, original);
     }
@@ -108,6 +122,7 @@ export const beforeBatch = async <T>(
   try {
     return await run();
   } finally {
-    Reflect.set(env.DB, "batch", original);
+    // The method is the prototype's: leave none on `DB` to shadow it.
+    Reflect.deleteProperty(env.DB, "batch");
   }
 };

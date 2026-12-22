@@ -15,6 +15,7 @@ import {
   updateCustomEmojiAttributes as updateCustomEmojiAttributesSql,
 } from "./generated/prisma/sql";
 import { customEmojis as configuredCustomEmojis } from "./runtime-config";
+import { databaseBinding } from "./read-batching";
 import { queryTyped, runTyped } from "./typed-sql";
 
 const IdRow = z.object({ id: z.string() });
@@ -98,12 +99,16 @@ const cachedCustomEmojiRows = async (
   db: D1Database,
 ): Promise<Result<CustomEmojiRow[], RepositoryError>> => {
   const now = Date.now();
-  if (cachedRows && cachedRows.db === db && cachedRows.expiresAt > now) {
+  if (cachedRows && cachedRows.db === databaseBinding(db) && cachedRows.expiresAt > now) {
     return ok(cachedRows.rows);
   }
   const rows = await listCustomEmojiRows(db);
   if (rows.isOk()) {
-    cachedRows = { db, expiresAt: now + CUSTOM_EMOJI_CACHE_TTL_MS, rows: rows.value };
+    cachedRows = {
+      db: databaseBinding(db),
+      expiresAt: now + CUSTOM_EMOJI_CACHE_TTL_MS,
+      rows: rows.value,
+    };
   }
   return rows;
 };
