@@ -11,6 +11,10 @@ import { type Remote, remoteActor } from "../test/remote-actor-fixture";
 import { setAccountLocked } from "./account-store";
 import { parseRows } from "./d1";
 import { processOutboxJob } from "./outbox-job";
+import {
+  findRemoteCollectionByUri,
+  upsertRemoteCollection,
+} from "./remote-curated-collection-store";
 
 /**
  * FED-20 review: a remote collection's items as Mastodon v4.7.5 processes
@@ -200,6 +204,58 @@ describe("a remote collection's FeatureRequest", () => {
     expect(await itemRows(uri)).toEqual([
       { uri: null, account_id: featured.id, actor_uri: null, state: "revoked" },
     ]);
+  });
+
+  // Mastodon sends the collection's Add and the FeatureRequest at once, the
+  // Add made while the collection still lists no accepted item.
+  it("keeps the accepted account when the collection's empty Add comes after the request", async () => {
+    const { curator, email, featured, featuredUri, uri } = await curatedSetup("fr-then-add");
+    expect(
+      await curator.send({
+        id: `${curator.actorUri}/feature_requests/1`,
+        type: "FeatureRequest",
+        object: featuredUri,
+        instrument: uri,
+      }),
+    ).toBe(202);
+
+    expect(
+      await curator.send({
+        type: "Add",
+        target: `${curator.actorUri}/featured_collections`,
+        object: { ...collectionDocument(curator, uri), name: "Picks again" },
+      }),
+    ).toBe(202);
+
+    const [collection] = await inCollections(email, featured.id);
+    expect(collection?.name).toBe("Picks again");
+    expect(collection?.items).toEqual([
+      expect.objectContaining({ state: "accepted", account_id: featured.id }),
+    ]);
+  });
+
+  it("names the stored collection to both of two writers that store it at once", async () => {
+    const { curator } = await curatedSetup("fr-race");
+    const uri = `${curator.actorUri}/collections/raced`;
+    const fields = {
+      actorUri: curator.actorUri,
+      uri,
+      url: uri,
+      name: "Raced",
+      descriptionHtml: "",
+      language: null,
+      sensitive: false,
+      discoverable: true,
+      originalNumberOfItems: 0,
+      tagName: null,
+    };
+
+    const written = await Promise.all(
+      [1, 2].map(() => upsertRemoteCollection(env.DB, fields, "2026-01-01T00:00:00.000Z")),
+    );
+
+    const stored = (await findRemoteCollectionByUri(env.DB, uri))._unsafeUnwrap();
+    expect(written.map((result) => result._unsafeUnwrap().id)).toEqual([stored?.id, stored?.id]);
   });
 
   it("answers each refusal with a Reject of its own id", async () => {
