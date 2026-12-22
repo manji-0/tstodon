@@ -23,7 +23,11 @@ import {
 } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
-import { type PresentedAccount, presentedAccounts } from "./account-documents";
+import {
+  type PresentedAccount,
+  presentedAccounts,
+  startLocalAccountReads,
+} from "./account-documents";
 import { boostedStatusAuthors, StatusAuthors } from "./account-presentation";
 import { findAccountsByIds } from "./account-store";
 import { findPollsByStatusIds, type PollRecord } from "./poll-store";
@@ -213,6 +217,100 @@ export const mastodonShallowStatuses = async (
           }),
       );
 
+/** What `statuses` render from, all read by their own, author and media ids: one D1 round. */
+const readStatusParts = async (
+  env: Env,
+  identity: InstanceIdentity,
+  statuses: ReadonlyArray<LocalStatus>,
+  viewerId: string | undefined,
+) => {
+  const accountIds = [...new Set(statuses.map((status) => status.accountId))];
+  const notes = statuses.filter(LocalStatus.isNote);
+  const noteIds = notes.map((note) => note.id);
+  const [
+    accounts,
+    interactions,
+    polls,
+    media,
+    sensitized,
+    cards,
+    policies,
+    following,
+    replyLinks,
+    mentions,
+    taggedCollectionsOf,
+  ] = await Promise.all([
+    findAccountsByIds(env.DB, accountIds),
+    statusInteractionCountsByIds(env.DB, noteIds, viewerId),
+    findPollsByStatusIds(env.DB, noteIds, viewerId),
+    findMediaByIds(env.DB, [...new Set(notes.flatMap((note) => note.mediaIds))]),
+    sensitizedAccountIds(env.DB, accountIds),
+    listStatusCards(env.DB, noteIds),
+    findStatusQuotePolicies(env.DB, noteIds),
+    viewerId
+      ? followedAccountIds(
+          env.DB,
+          viewerId,
+          notes.map((note) => note.accountId),
+        )
+      : ok(new Set<string>()),
+    listStatusReplyLinks(env.DB, noteIds),
+    listStatusMentions(env.DB, noteIds),
+    taggedCollectionDocuments(
+      env,
+      identity,
+      viewerId,
+      notes.map((note) => StatusTarget.local(note.id)),
+    ),
+  ]);
+  return {
+    accounts,
+    interactions,
+    polls,
+    media,
+    sensitized,
+    cards,
+    policies,
+    following,
+    replyLinks,
+    mentions,
+    taggedCollectionsOf,
+  };
+};
+
+type StatusParts = Awaited<ReturnType<typeof readStatusParts>>;
+
+/** The entries of both reads; an error when either failed. */
+const mergedMaps = <K, V>(
+  left: Result<ReadonlyMap<K, V>, RepositoryError>,
+  right: Result<ReadonlyMap<K, V>, RepositoryError>,
+): Result<Map<K, V>, RepositoryError> =>
+  left.andThen((first) => right.map((second) => new Map([...first, ...second])));
+
+const mergedSets = (
+  left: Result<ReadonlySet<string>, RepositoryError>,
+  right: Result<ReadonlySet<string>, RepositoryError>,
+): Result<Set<string>, RepositoryError> =>
+  left.andThen((first) => right.map((second) => new Set([...first, ...second])));
+
+/** {@link readStatusParts} of two disjoint sets of statuses, as one read of both gives them. */
+const mergedParts = (left: StatusParts, right: StatusParts): StatusParts => ({
+  accounts: mergedMaps(left.accounts, right.accounts),
+  interactions: mergedMaps(left.interactions, right.interactions),
+  polls: mergedMaps(left.polls, right.polls),
+  media: mergedMaps(left.media, right.media),
+  sensitized: mergedSets(left.sensitized, right.sensitized),
+  cards: mergedMaps(left.cards, right.cards),
+  policies: mergedMaps(left.policies, right.policies),
+  following: mergedSets(left.following, right.following),
+  replyLinks: mergedMaps(left.replyLinks, right.replyLinks),
+  mentions: mergedMaps(left.mentions, right.mentions),
+  taggedCollectionsOf: (status) => [
+    ...left.taggedCollectionsOf(status),
+    ...right.taggedCollectionsOf(status),
+  ],
+});
+
 /** The statuses rendered in full, and how each renders shown inside a quote. */
 const renderLocalStatuses = async (
   env: Env,
@@ -233,15 +331,12 @@ const renderLocalStatuses = async (
 
   const byId = new Map<string, LocalStatus>(statuses.map((status) => [status.id, status]));
 
-  // Resolve reblog targets (including reblog-of-reblog) and reply parents.
+  // Resolve reblog targets, including reblog-of-reblog.
   for (let pass = 0; pass < 4; pass += 1) {
-    // The status each loaded one points at: a boost's local target, a note's parent.
     const pointedAt = (status: LocalStatus): string | null =>
-      status.kind === "LocalReblog"
-        ? status.target.kind === "LocalStatus"
-          ? status.target.statusId
-          : null
-        : status.inReplyToId;
+      status.kind === "LocalReblog" && status.target.kind === "LocalStatus"
+        ? status.target.statusId
+        : null;
     const missing = new Set(
       [...byId.values()].flatMap((status) => {
         const id = pointedAt(status);
@@ -267,9 +362,7 @@ const renderLocalStatuses = async (
     }
   }
 
-  // What renders: the statuses given, what they boost, and what they quote. A
-  // loaded reply parent only names its author on the reply, and stays in
-  // `byId` for that and for finding thread roots.
+  // What renders: the statuses given, what they boost, and what they quote.
   const shown = new Map<string, LocalStatus>();
   const show = (status: LocalStatus): void => {
     if (shown.has(status.id)) {
@@ -287,13 +380,11 @@ const renderLocalStatuses = async (
 
   // Quotes point at another note; load the quoted statuses so the quote can be
   // rendered, then read every quote of the shown notes.
-  const noteIdsOf = (statuses: Iterable<LocalStatus>): string[] =>
-    [...statuses].filter(LocalStatus.isNote).map((status) => status.id);
   const noteTargetsOf = (statuses: Iterable<LocalStatus>) =>
     [...statuses].filter(LocalStatus.isNote).map((status) => StatusTarget.local(status.id));
   const loadQuotes = async (statuses: Iterable<LocalStatus>) => {
     const result = await findQuotesByQuoting(env.DB, noteTargetsOf(statuses));
-    return result.isOk() ? result.value : new Map<string, never>();
+    return result.isOk() ? result.value : new Map<string, QuoteValue>();
   };
   const localQuotedIds = (quotes: ReadonlyMap<string, QuoteValue>): string[] => [
     ...new Set(
@@ -312,7 +403,20 @@ const renderLocalStatuses = async (
       byId.set(id, status);
     }
   };
-  let quotes = await loadQuotes(shown.values());
+  // Most pages quote nothing, so what the statuses render from is read beside
+  // their quotes, and the quoted statuses' share after it.
+  const authorIdsOf = (statuses: Iterable<LocalStatus>): string[] => [
+    ...new Set([...statuses].map((status) => status.accountId)),
+  ];
+  const givenAuthorIds = authorIdsOf(shown.values());
+  let authorReads = startLocalAccountReads(env.DB, givenAuthorIds);
+  const [givenQuotes, givenParts, mutedRoots] = await Promise.all([
+    loadQuotes(shown.values()),
+    readStatusParts(env, identity, [...shown.values()], viewerId),
+    viewerId ? listStatusMuteRoots(env.DB, viewerId) : undefined,
+  ]);
+  let quotes = givenQuotes;
+  let parts = givenParts;
   const quotedIds = localQuotedIds(quotes);
   await loadMissing(quotedIds);
   const quotedShown = quotedIds.flatMap((id) => {
@@ -323,54 +427,35 @@ const renderLocalStatuses = async (
     for (const status of quotedShown) {
       shown.set(status.id, status);
     }
-    quotes = await loadQuotes(shown.values());
+    const authorIds = authorIdsOf(shown.values());
+    if (authorIds.length > givenAuthorIds.length) {
+      authorReads = startLocalAccountReads(env.DB, authorIds);
+    }
+    const [quotedQuotes, quotedParts] = await Promise.all([
+      loadQuotes(quotedShown),
+      readStatusParts(env, identity, quotedShown, viewerId),
+    ]);
+    quotes = new Map([...quotes, ...quotedQuotes]);
+    parts = mergedParts(parts, quotedParts);
   }
   // A quoted status shows its own quote by id, under the state the viewer
   // sees it in: load the local statuses those quotes name too.
   await loadMissing(localQuotedIds(quotes));
 
   const allStatuses = [...shown.values()];
-  const accountIds = [...new Set(allStatuses.map((status) => status.accountId))];
-  const noteIds = noteIdsOf(allStatuses);
-  const mediaIds = [
-    ...new Set(
-      allStatuses.flatMap((status) => (status.kind === "LocalNote" ? [...status.mediaIds] : [])),
-    ),
-  ];
-
-  const [
-    accountsResult,
-    interactionsResult,
-    pollsResult,
-    mediaResult,
-    sensitizedResult,
-    cardsResult,
-    policiesResult,
-    viewerFollowing,
-    mutedRoots,
+  const {
+    accounts: accountsResult,
+    interactions: interactionsResult,
+    polls: pollsResult,
+    media: mediaResult,
+    sensitized: sensitizedResult,
+    cards: cardsResult,
+    policies: policiesResult,
+    following: viewerFollowing,
     replyLinks,
-    mentionsResult,
+    mentions: mentionsResult,
     taggedCollectionsOf,
-  ] = await Promise.all([
-    findAccountsByIds(env.DB, accountIds),
-    statusInteractionCountsByIds(env.DB, noteIds, viewerId),
-    findPollsByStatusIds(env.DB, noteIds, viewerId),
-    findMediaByIds(env.DB, mediaIds),
-    sensitizedAccountIds(env.DB, accountIds),
-    listStatusCards(env.DB, noteIds),
-    findStatusQuotePolicies(env.DB, noteIds),
-    viewerId
-      ? followedAccountIds(
-          env.DB,
-          viewerId,
-          allStatuses.filter(LocalStatus.isNote).map((status) => status.accountId),
-        )
-      : undefined,
-    viewerId ? listStatusMuteRoots(env.DB, viewerId) : undefined,
-    listStatusReplyLinks(env.DB, noteIds),
-    listStatusMentions(env.DB, noteIds),
-    taggedCollectionDocuments(env, identity, viewerId, noteTargetsOf(allStatuses)),
-  ]);
+  } = parts;
 
   if (accountsResult.isErr()) {
     return err(accountsResult.error);
@@ -402,7 +487,7 @@ const renderLocalStatuses = async (
         ),
       ),
   );
-  const followedByIds = viewerFollowing?.isOk() ? viewerFollowing.value : new Set<string>();
+  const followedByIds = viewerFollowing.isOk() ? viewerFollowing.value : new Set<string>();
   const mutedSet = mutedRoots?.isOk() ? mutedRoots.value : new Set<string>();
   const mentions = mentionsResult.isOk()
     ? mentionsResult.value
@@ -411,8 +496,15 @@ const renderLocalStatuses = async (
 
   const [presented, threadRoots, replyParents, mentionedLocals, mentionedActors] =
     await Promise.all([
-      presentedAccounts(env, identity, viewerId, [...accounts.values()], [], instanceEmojis),
-      // Reply parents walk the thread from where `byId` already reaches.
+      presentedAccounts(
+        env,
+        identity,
+        viewerId,
+        [...accounts.values()],
+        [],
+        instanceEmojis,
+        authorReads,
+      ),
       mutedSet.size > 0 ? resolveThreadRootStatusIds(env.DB, [...byId.values()]) : undefined,
       replyUris.isOk() && replyUris.value.size > 0
         ? findRemoteStatusRefsByObjectUris(env.DB, [...replyUris.value.values()])

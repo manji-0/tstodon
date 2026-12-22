@@ -127,19 +127,16 @@ export const getV1Notifications = async (
   const statusIds = rows.value
     .map((row) => row.status_id)
     .filter((id): id is string => typeof id === "string" && id.length > 0);
-  // Also hides notifications created before the thread was muted.
-  const mutedStatuses = await mutedThreadStatusIds(
-    c.env.DB,
-    identity.value,
-    user.value.id,
-    statusIds,
-  );
+  const [mutedStatuses, filters, notificationStatuses] = await Promise.all([
+    // Also hides notifications created before the thread was muted.
+    mutedThreadStatusIds(c.env.DB, identity.value, user.value.id, statusIds),
+    // Notifications carry the same `filtered` attribute the search results do.
+    loadViewerFilters(c.env.DB, user.value.id),
+    findStatusesByIds(c.env.DB, statusIds),
+  ]);
   if (mutedStatuses.isErr()) {
     return jsonRepositoryError(c, mutedStatuses.error.message);
   }
-  // Notifications carry the same `filtered` attribute the search results do.
-  const filters = await loadViewerFilters(c.env.DB, user.value.id);
-  const notificationStatuses = await findStatusesByIds(c.env.DB, statusIds);
   const visibleRows = rows.value.filter(
     (row) => !(row.status_id && mutedStatuses.value.has(row.status_id)),
   );

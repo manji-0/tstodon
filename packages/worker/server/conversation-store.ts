@@ -233,6 +233,7 @@ export const listConversationsForAccount = async (
   const byRoot = new Map<string, ConversationStatus[]>();
   const localMentions = new Map<string, StatusMentions>();
   const remoteMentions = new Map<string, StatusMentions>();
+  const reads = new Map<string, string>();
   const listed: string[] = [];
   let scanned = 0;
   let before: string | undefined;
@@ -242,7 +243,7 @@ export const listConversationsForAccount = async (
       return err(batch.error);
     }
     const { statuses, exhausted } = batch.value;
-    const [locals, remotes] = await Promise.all([
+    const [locals, remotes, roots] = await Promise.all([
       listStatusMentions(
         db,
         statuses.flatMap((entry) => (entry.kind === "Local" ? [entry.status.id] : [])),
@@ -251,6 +252,7 @@ export const listConversationsForAccount = async (
         db,
         statuses.flatMap((entry) => (entry.kind === "Remote" ? [entry.status.id] : [])),
       ),
+      resolveConversationRoots(db, identity, statuses),
     ]);
     if (locals.isErr()) {
       return err(locals.error);
@@ -264,7 +266,6 @@ export const listConversationsForAccount = async (
     for (const [id, mentions] of remotes.value) {
       remoteMentions.set(id, mentions);
     }
-    const roots = await resolveConversationRoots(db, identity, statuses);
     if (roots.isErr()) {
       return err(roots.error);
     }
@@ -281,13 +282,19 @@ export const listConversationsForAccount = async (
         started.push({ rootId, lastStatusId: entry.status.id });
       }
     }
-    const hidden = await conversationHiddenStatusIds(
-      db,
-      accountId,
-      started.map((conversation) => conversation.rootId),
-    );
+    const startedIds = started.map((conversation) => conversation.rootId);
+    const [hidden, read] = await Promise.all([
+      conversationHiddenStatusIds(db, accountId, startedIds),
+      listConversationReads(db, accountId, startedIds),
+    ]);
     if (hidden.isErr()) {
       return err(hidden.error);
+    }
+    if (read.isErr()) {
+      return err(read.error);
+    }
+    for (const [conversationId, statusId] of read.value) {
+      reads.set(conversationId, statusId);
     }
     for (const { rootId, lastStatusId } of started) {
       const hiddenStatusId = hidden.value.get(rootId);
@@ -315,10 +322,6 @@ export const listConversationsForAccount = async (
     page.minId === undefined
       ? listed.slice(0, limit)
       : listed.slice(Math.max(listed.length - limit, 0));
-  const reads = await listConversationReads(db, accountId, selected);
-  if (reads.isErr()) {
-    return err(reads.error);
-  }
   const summaries: ConversationSummary[] = [];
   for (const conversationId of selected) {
     const thread = byRoot.get(conversationId) ?? [];
@@ -344,7 +347,7 @@ export const listConversationsForAccount = async (
       }),
     );
     participantIds.delete(accountId);
-    const read = reads.value.get(conversationId);
+    const read = reads.get(conversationId);
     summaries.push({
       id: conversationId,
       unread: !read || lastStatus.status.id > read,
