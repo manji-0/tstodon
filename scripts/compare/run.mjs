@@ -8,6 +8,8 @@
 //   pnpm bench:compare --noise 20000        first add 20,000 unrelated statuses
 //   pnpm bench:compare --only home --sql    only matching requests, with their statements
 //   pnpm bench:compare --server tstodon     one server (repeatable)
+//   pnpm bench:compare --server before --server tstodon --before <copy of packages/worker/dist>
+//                                           this checkout against an earlier build of it
 //   pnpm bench:compare --cfwdon ../cfwdon --cfwdon-ref HEAD   which cfwdon commit
 //   pnpm bench:compare --json out.json      also write every sample
 import { spawn, execFileSync } from "node:child_process";
@@ -43,6 +45,7 @@ const { values } = parseArgs({
     noise: { type: "string", default: "0" },
     only: { type: "string", default: "" },
     server: { type: "string", multiple: true, default: ["tstodon", "cfwdon"] },
+    before: { type: "string" },
     cfwdon: { type: "string", default: path.resolve(root, "../cfwdon") },
     "cfwdon-ref": { type: "string", default: "HEAD" },
     build: { type: "boolean", default: true },
@@ -225,9 +228,11 @@ mkdirSync(path.join(cache, "d1"), { recursive: true });
 const servers = [];
 for (const name of values.server) {
   if (name === "tstodon") servers.push(tstodon({ build }));
+  else if (name === "before" && values.before !== undefined)
+    servers.push(tstodon({ build, before: path.resolve(values.before) }));
   else if (name === "cfwdon")
     servers.push(await cfwdon({ build, source: values.cfwdon, ref: values["cfwdon-ref"] }));
-  else throw new Error(`unknown server ${name}: use tstodon or cfwdon`);
+  else throw new Error(`unknown server ${name}: use tstodon, cfwdon, or before with --before`);
 }
 const load = loadavg()[0] ?? 0;
 /** @type {Awaited<ReturnType<typeof start>>[]} */
@@ -299,7 +304,7 @@ for (const line of mismatches) console.log(`\nDIFFERENT ANSWERS ${line}`);
 if (values.sql) {
   for (const { label, samples } of results) {
     for (const { name } of servers) {
-      console.log(`\n${name} ${label} (+ starts a round, | is in the batch above)`);
+      console.log(`\n${name} ${label} (+ starts a round, | is in the batch above; start-end ms)`);
       for (const line of samples[name]?.at(-1)?.before.sql ?? []) console.log(`  ${line}`);
     }
   }

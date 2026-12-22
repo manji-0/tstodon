@@ -34,6 +34,7 @@ let atResponse;
 let inFlight = 0;
 let requests = 0;
 let roundTripMs = 0;
+let requestStartedAt = 0;
 
 /** @param {any} statement */
 const sqlOf = (statement) =>
@@ -58,14 +59,21 @@ const track = async (statements, work) => {
   if (inFlight === 0) tally.rounds += 1;
   inFlight += 1;
   tally.statements += statements.length;
-  tally.sql.push(
-    ...statements.map((statement, index) => `${index === 0 ? start : "|"} ${sqlOf(statement)}`),
-  );
+  // The lines this call adds, completed with its span once it ends.
+  const { sql } = tally;
+  const first = sql.length;
+  const startedAt = Date.now() - requestStartedAt;
+  const lines = (/** @type {string} */ span) =>
+    statements.map(
+      (statement, index) => `${index === 0 ? start : "|"} ${span} ${sqlOf(statement)}`,
+    );
+  sql.push(...lines(`${startedAt}-`));
   try {
     if (roundTripMs > 0) await new Promise((resolve) => setTimeout(resolve, roundTripMs));
     return await work();
   } finally {
     inFlight -= 1;
+    sql.splice(first, statements.length, ...lines(`${startedAt}-${Date.now() - requestStartedAt}`));
   }
 };
 
@@ -175,6 +183,7 @@ export default class extends BuiltWorker {
       return Response.json(report);
     }
     requests += 1;
+    requestStartedAt = Date.now();
     try {
       const response = await super.fetch(request);
       atResponse = { ...tally, sql: [...tally.sql] };
