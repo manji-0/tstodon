@@ -1,7 +1,6 @@
 import type { Context } from "hono";
 import type { ApiStatusJSON } from "@tstodon/api";
 import { schemaResult } from "@tstodon/core";
-import { findAccountMove } from "./account-move-store";
 import {
   requireAccount,
   requireAdmin as requireAdminSession,
@@ -267,18 +266,14 @@ export const requireUser = async (
 export const requireFunctionalUser = async (
   c: Context<{ Bindings: Env }>,
 ): Promise<Result<LocalAccount, Response>> => {
-  const user = await requireUser(c);
-  if (user.isErr()) {
-    return err(jsonAuthError(c, user.error));
+  const session = await requireSession(c);
+  if (session.isErr()) {
+    return err(jsonAuthError(c, session.error));
   }
-  const move = await findAccountMove(c.env.DB, user.value.id);
-  if (move.isErr()) {
-    return err(jsonRepositoryError(c, move.error.message));
-  }
-  if (move.value) {
+  if (session.value.moved) {
     return err(c.json({ error: "Your login is currently disabled", kind: "Forbidden" }, 403));
   }
-  return ok(user.value);
+  return ok(session.value.account);
 };
 
 export const requireSession = async (

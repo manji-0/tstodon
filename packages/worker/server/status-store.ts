@@ -229,15 +229,17 @@ export const findStatusesByIds = async (
   return ok(new Map(hydrated.map((status) => [status.id, status])));
 };
 
-/** Record the remote status a local note replies to, by its object URI, and its author as the one the note answers. */
-export const setStatusReplyUri = async (
+/**
+ * The statement that records the remote status a local note replies to, by
+ * its object URI, and its author as the one the note answers, for the batch
+ * that writes the note ({@link insertLocalNote}).
+ */
+export const statusReplyUriStatement = (
   db: D1Database,
   statusId: string,
   parent: Readonly<{ objectUri: string; actorUri: string }>,
-): Promise<Result<void, RepositoryError>> =>
-  runD1(async () => {
-    await runTyped(db, setStatusReplyUriSql(statusId, parent.objectUri, parent.actorUri));
-  });
+): D1PreparedStatement =>
+  d1PrepareTyped(db, setStatusReplyUriSql(statusId, parent.objectUri, parent.actorUri));
 
 /** Remote parents' object URIs of local notes, keyed by status id; local replies are absent. */
 export const listStatusReplyUris = async (
@@ -296,9 +298,15 @@ export const listStatusReplyLinks = async (
   );
 };
 
+/**
+ * Write a new note with its media links and tags, and `alongside`, the
+ * statements for what else the note is stored with, in one batch: all of it
+ * lands, or none.
+ */
 export const insertLocalNote = async (
   db: D1Database,
   note: LocalNote,
+  alongside: ReadonlyArray<D1PreparedStatement> = [],
 ): Promise<Result<void, RepositoryError>> => {
   const tags = extractHashtags(note.text);
   const statements: D1PreparedStatement[] = [
@@ -323,6 +331,7 @@ export const insertLocalNote = async (
     ),
     ...recordTagNames(db, searchableTagNames(note.visibility, tags)),
     ...indexLocalStatusTags(db, note, tags),
+    ...alongside,
   ];
   const batched = await runD1Batch(db, statements);
   if (batched.isErr()) {

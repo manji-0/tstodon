@@ -115,7 +115,7 @@ export const deliverNotification = async (
     case "Drop":
       return ok(undefined);
     case "Bypass":
-      return recordNotification(contracts, input, "accept");
+      return recordNotification(contracts, input, "accept", await groupKeyOf(contracts, input));
     case "Screen":
       return deliverScreened(contracts, input);
     default:
@@ -128,7 +128,7 @@ const deliverScreened = async (
   input: NewNotification,
 ): Promise<Result<void, RepositoryError>> => {
   // Independent reads: concurrent, so they share their D1 rounds.
-  const [disposition, muted] = await Promise.all([
+  const [disposition, muted, groupKey] = await Promise.all([
     POLICY_EXEMPT_KINDS.includes(input.kind)
       ? ok("accept" as const)
       : contracts.resolveDisposition({
@@ -140,6 +140,7 @@ const deliverScreened = async (
     input.statusId
       ? contracts.findMutedThreadStatusIds(input.accountId, [input.statusId])
       : ok(new Set<string>()),
+    groupKeyOf(contracts, input),
   ]);
   if (disposition.isErr()) {
     return err(disposition.error);
@@ -155,7 +156,7 @@ const deliverScreened = async (
   if (input.statusId && muted.value.has(input.statusId)) {
     return dropped(contracts, input);
   }
-  return recordNotification(contracts, input, disposition.value);
+  return recordNotification(contracts, input, disposition.value, groupKey);
 };
 
 /**
@@ -171,17 +172,13 @@ const dropped = (
     ? contracts.keepOutOfConversations(input)
     : Promise.resolve(ok(undefined));
 
-/**
- * The key Mastodon's `set_group_key!` stores: none for a type it does not
- * group or a notification the policy holds (`filtered?`).
- */
+/** The key Mastodon's `set_group_key!` stores: none for a type it does not group. */
 const groupKeyOf = async (
   contracts: NotifyContracts,
   input: NewNotification,
-  disposition: Exclude<NotificationPolicyAction, "drop">,
 ): Promise<Result<string | undefined, RepositoryError>> => {
   const prefix = NotificationGroup.typePrefix(input);
-  if (prefix === undefined || disposition === "filter") {
+  if (prefix === undefined) {
     return ok(undefined);
   }
   const previous = await contracts.findGroupBucket(input.accountId, prefix);
@@ -192,8 +189,10 @@ const recordNotification = async (
   contracts: NotifyContracts,
   input: NewNotification,
   disposition: Exclude<NotificationPolicyAction, "drop">,
+  readGroupKey: Result<string | undefined, RepositoryError>,
 ): Promise<Result<void, RepositoryError>> => {
-  const groupKey = await groupKeyOf(contracts, input, disposition);
+  // A notification the policy holds (`filtered?`) has no group.
+  const groupKey = disposition === "filter" ? ok(undefined) : readGroupKey;
   if (groupKey.isErr()) {
     return err(groupKey.error);
   }
@@ -337,13 +336,18 @@ const screenSender = async (
 ): Promise<Result<SenderScreening, RepositoryError>> => {
   const recipientId = notification.accountId;
   const sender = notification.fromActorUri ?? notification.fromAccountId;
+  const localMention = notification.kind === "mention" && !notification.fromActorUri;
   // Every notification pays for these checks, so they run in one round; the
   // order of the decisions below is unchanged.
-  const [recipient, blocked, muted, blockedBySender] = await Promise.all([
+  const [recipient, blocked, muted, blockedBySender, staff, involved] = await Promise.all([
     localAccountPresentations(db, [recipientId]),
     findBlock(db, recipientId, sender),
     findActiveMute(db, recipientId, sender),
     findRemoteBlock(db, notification.fromActorUri ?? "", recipientId),
+    localMention ? isStaffSender(db, notification.fromAccountId, recipientId) : ok(false),
+    notification.kind === "mention" && mentionedPost
+      ? silencesAnyOf(db, recipientId, mentionedPost.involvedAccounts)
+      : ok(false),
   ]);
   if (recipient.isErr()) {
     return err(recipient.error);
@@ -355,14 +359,11 @@ const screenSender = async (
   if (notification.fromAccountId === recipientId) {
     return ok(SELF_NOTIFIED_KINDS.includes(notification.kind) ? SCREEN : DROP);
   }
-  if (notification.kind === "mention" && !notification.fromActorUri) {
-    const staff = await isStaffSender(db, notification.fromAccountId, recipientId);
-    if (staff.isErr()) {
-      return err(staff.error);
-    }
-    if (staff.value) {
-      return ok(BYPASS);
-    }
+  if (staff.isErr()) {
+    return err(staff.error);
+  }
+  if (staff.value) {
+    return ok(BYPASS);
   }
   if (blocked.isErr()) {
     return err(blocked.error);
@@ -376,14 +377,11 @@ const screenSender = async (
   if (blocked.value || blockedBySender.value || muted.value?.notifications) {
     return ok(DROP);
   }
-  if (notification.kind === "mention" && mentionedPost) {
-    const involved = await silencesAnyOf(db, recipientId, mentionedPost.involvedAccounts);
-    if (involved.isErr()) {
-      return err(involved.error);
-    }
-    if (involved.value) {
-      return ok(DROP);
-    }
+  if (involved.isErr()) {
+    return err(involved.error);
+  }
+  if (involved.value) {
+    return ok(DROP);
   }
   const actorUri = notification.fromActorUri;
   if (!actorUri) {

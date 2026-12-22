@@ -42,22 +42,30 @@ export const readNoteObject = async (
   note: LocalNote,
   activity: "Create" | "Update",
 ): Promise<Result<NoteObject, NoteObjectUnreadable>> => {
-  const media = await loadNoteMedia(env.DB, identity, note);
+  // Independent reads, in one round; the first unreadable part, in this order, is the cause.
+  const [media, quote, replies, collections, mentions, reply, poll, quotePolicy, emojis] =
+    await Promise.all([
+      loadNoteMedia(env.DB, identity, note),
+      noteQuote(env, identity, note.id),
+      activity === "Update"
+        ? loadNotesReplies(env.DB, [repliedNote(identity, account, note.id)])
+        : ok(undefined),
+      loadNotesTaggedCollections(env.DB, identity, [note.id]),
+      loadNoteMentions(env.DB, identity, note.id),
+      loadNoteReply(env.DB, identity, note),
+      loadNotePoll(env.DB, note.id),
+      loadNoteQuotePolicy(env.DB, account, note),
+      loadCustomEmojis(env, identity.mediaPublicBaseUrl),
+    ]);
   if (media.isErr()) {
     return err({ kind: "NoteObjectUnreadable", cause: "media" });
   }
-  const quote = await noteQuote(env, identity, note.id);
   if (quote.isErr()) {
     return err({ kind: "NoteObjectUnreadable", cause: "quote" });
   }
-  const replies =
-    activity === "Update"
-      ? await loadNotesReplies(env.DB, [repliedNote(identity, account, note.id)])
-      : ok(undefined);
   if (replies.isErr()) {
     return err({ kind: "NoteObjectUnreadable", cause: "replies" });
   }
-  const collections = await loadNotesTaggedCollections(env.DB, identity, [note.id]);
   if (collections.isErr()) {
     return err({ kind: "NoteObjectUnreadable", cause: "collections" });
   }
@@ -65,13 +73,13 @@ export const readNoteObject = async (
     quote: quote.value,
     object: noteDocument(identity, account, note, {
       quote: quote.value,
-      mentions: await loadNoteMentions(env.DB, identity, note.id),
-      reply: await loadNoteReply(env.DB, identity, note),
+      mentions,
+      reply,
       replies: replies.value?.get(note.id),
-      poll: await loadNotePoll(env.DB, note.id),
+      poll,
       media: media.value,
-      quotePolicy: await loadNoteQuotePolicy(env.DB, account, note),
-      emojis: await loadCustomEmojis(env, identity.mediaPublicBaseUrl),
+      quotePolicy,
+      emojis,
       taggedCollections: collections.value.get(note.id) ?? [],
     }),
   });

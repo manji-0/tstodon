@@ -105,9 +105,11 @@ export const availableAccountIds = async (
       local.push(id);
     }
   }
-  const [locals, actors] = await Promise.all([
+  // A local account's standing is keyed by its id, so it is read with the account.
+  const [locals, actors, localPresent] = await Promise.all([
     findAccountsByIds(env.DB, local),
     findRemoteActorsByUris(env.DB, remote),
+    localPresenter(env.DB, local),
   ]);
   if (locals.isErr()) {
     return err(locals.error);
@@ -115,10 +117,7 @@ export const availableAccountIds = async (
   if (actors.isErr()) {
     return err(actors.error);
   }
-  const [localPresent, remotePresent] = await Promise.all([
-    localPresenter(env.DB, [...locals.value.keys()]),
-    remotePresenter(env, [...actors.value.values()]),
-  ]);
+  const remotePresent = await remotePresenter(env, [...actors.value.values()]);
   if (localPresent.isErr()) {
     return err(localPresent.error);
   }

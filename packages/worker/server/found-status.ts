@@ -55,11 +55,11 @@ export const showsFoundStatus = async (
     found.kind === "LocalStatus"
       ? found.status.accountId
       : RemoteAccountId.encode(found.status.actorUri);
-  const available = await availableAccountIds(env, [authorId]);
-  if (available.isErr()) {
-    return err(available.error);
-  }
-  return ok(available.value.has(authorId) && (await canViewFoundStatus(env.DB, found, viewerId)));
+  const [available, visible] = await Promise.all([
+    availableAccountIds(env, [authorId]),
+    canViewFoundStatus(env.DB, found, viewerId),
+  ]);
+  return available.map((ids) => ids.has(authorId) && visible);
 };
 
 /** The local or cached remote status with this id, when {@link showsFoundStatus}. */

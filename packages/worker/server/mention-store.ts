@@ -149,17 +149,24 @@ export const replaceStatusMentions = async (
   db: D1Database,
   statusId: string,
   names: LocalNoteMentions,
-): Promise<Result<void, RepositoryError>> => {
+): Promise<Result<void, RepositoryError>> =>
+  (await runD1Batch(db, [...statusMentionStatements(db, statusId, names)])).map(() => undefined);
+
+/** {@link replaceStatusMentions} as statements, for the batch that writes the note. */
+export const statusMentionStatements = (
+  db: D1Database,
+  statusId: string,
+  names: LocalNoteMentions,
+): ReadonlyArray<D1PreparedStatement> => {
   const mentioned = jsonStringArray([...names.mentioned]);
-  const batched = await runD1Batch(db, [
+  return [
     d1PrepareTyped(db, silenceStatusMentionsExceptSql(statusId, mentioned)),
     d1PrepareTyped(db, insertStatusMentionsJsonSql(statusId, mentioned)),
     d1PrepareTyped(
       db,
       insertSilentStatusMentionsJsonSql(statusId, jsonStringArray([...names.addressed])),
     ),
-  ]);
-  return batched.isErr() ? err(batched.error) : ok(undefined);
+  ];
 };
 
 /** {@link replaceStatusMentions} for the remote actors a local note names. */
@@ -167,17 +174,26 @@ export const replaceStatusRemoteMentions = async (
   db: D1Database,
   statusId: string,
   names: LocalNoteMentions,
-): Promise<Result<void, RepositoryError>> => {
+): Promise<Result<void, RepositoryError>> =>
+  (await runD1Batch(db, [...statusRemoteMentionStatements(db, statusId, names)])).map(
+    () => undefined,
+  );
+
+/** {@link replaceStatusRemoteMentions} as statements, for the batch that writes the note. */
+export const statusRemoteMentionStatements = (
+  db: D1Database,
+  statusId: string,
+  names: LocalNoteMentions,
+): ReadonlyArray<D1PreparedStatement> => {
   const mentioned = jsonStringArray([...names.mentioned]);
-  const batched = await runD1Batch(db, [
+  return [
     d1PrepareTyped(db, silenceStatusRemoteMentionsExceptSql(statusId, mentioned)),
     d1PrepareTyped(db, insertStatusRemoteMentionsJsonSql(statusId, mentioned)),
     d1PrepareTyped(
       db,
       insertSilentStatusRemoteMentionsJsonSql(statusId, jsonStringArray([...names.addressed])),
     ),
-  ]);
-  return batched.isErr() ? err(batched.error) : ok(undefined);
+  ];
 };
 
 /** Whether a local note mentions the remote actor, silently or not. */
