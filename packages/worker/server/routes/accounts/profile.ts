@@ -5,7 +5,7 @@ import type { Context } from "hono";
 import { findAccountByIdOrUsername } from "../../account-store";
 import { findAccountProfile } from "../../account-profile-store";
 import { authenticate, requestViewerId } from "../../auth";
-import { attachFilteredToStatuses } from "../../filter-match";
+import { attachFilteredToStatuses, loadViewerFilters } from "../../filter-match";
 import {
   jsonAuthError,
   jsonRepositoryError,
@@ -199,6 +199,8 @@ export const getV1AccountsByIdStatuses = async (
   if (statuses.isErr()) {
     return jsonRepositoryError(c, statuses.error.message);
   }
+  // Started before the render, so it shares the render's D1 rounds.
+  const filtersRead = viewerId === undefined ? undefined : loadViewerFilters(c.env.DB, viewerId);
   const documents = await mastodonStatuses(c.env, identity.value, statuses.value, viewerId);
   if (documents.isErr()) {
     return jsonRepositoryError(c, documents.error.message);
@@ -209,7 +211,14 @@ export const getV1AccountsByIdStatuses = async (
     filters.limit,
   );
   return c.json(
-    await attachFilteredToStatuses(c.env.DB, viewerId, "public", statuses.value, documents.value),
+    await attachFilteredToStatuses(
+      c.env.DB,
+      viewerId,
+      "public",
+      statuses.value,
+      documents.value,
+      filtersRead,
+    ),
   );
 };
 

@@ -31,7 +31,7 @@ import { removedBoostsFromRows } from "./removed-boost";
 import { deletedMediaObjectKeys } from "./media-store";
 import { visibilitySql } from "./sql-enums";
 import { indexLocalStatusTags, recordTagNames, searchableTagNames } from "./hashtags";
-import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
+import { d1PrepareTyped, queryTyped, runTyped, runTypedBatch } from "./typed-sql";
 import {
   attachMediaToStatus as attachMediaToStatusSql,
   countStatuses as countStatusesSql,
@@ -165,17 +165,6 @@ export const statusFromRow = (
   });
 };
 
-const mediaIdsFor = async (db: D1Database, statusId: string): Promise<MediaId[]> => {
-  const results = await queryTyped(db, listMediaIdsForStatusSql(statusId), NullableIdRow);
-  return results.flatMap((row) => {
-    if (!row.id) {
-      return [];
-    }
-    const parsed = MediaId.parse(row.id);
-    return parsed.isOk() ? [parsed.value] : [];
-  });
-};
-
 /**
  * The status `id` names, for a caller that tells a row that does not read as
  * a status from a failed read: an inbox activity drops what refers to the
@@ -185,11 +174,13 @@ export const readStatusById = async (
   db: D1Database,
   id: string,
 ): Promise<Result<LocalStatusValue | undefined, RepositoryError | StoredRowInvalid>> => {
-  const queried = await runD1(async () => queryTyped(db, findStatusByIdSql(id), z.unknown()));
-  if (queried.isErr()) {
-    return err(queried.error);
+  // The status and its media ids in one round trip.
+  const batched = await runTypedBatch(db, [findStatusByIdSql(id), listMediaIdsForStatusSql(id)]);
+  if (batched.isErr()) {
+    return err(batched.error);
   }
-  const raw = queried.value[0];
+  const [statuses, media] = batched.value;
+  const raw = statuses?.results[0];
   if (raw === undefined) {
     return ok(undefined);
   }
@@ -197,11 +188,10 @@ export const readStatusById = async (
   if (row.isErr()) {
     return err({ kind: "StoredRowInvalid", id, fault: "Shape" });
   }
-  const media = await runD1(() => mediaIdsFor(db, id));
-  if (media.isErr()) {
-    return err(media.error);
-  }
-  return statusFromRow(row.value, media.value).mapErr((): StoredRowInvalid => ({
+  const mediaIds = okValues(
+    parseRows(NullableIdRow, media?.results).map(({ id: mediaId }) => MediaId.parse(mediaId)),
+  );
+  return statusFromRow(row.value, mediaIds).mapErr((): StoredRowInvalid => ({
     kind: "StoredRowInvalid",
     id,
     fault: "Values",

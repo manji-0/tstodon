@@ -1,6 +1,7 @@
 import { InstanceLimits } from "@tstodon/core";
 import type { Context, Next } from "hono";
 import { err, ok, type Result } from "neverthrow";
+import { keepAuthentication } from "./auth";
 import { errorPage } from "./auth-pages";
 import { MAX_IMPORT_BYTES } from "./csv-import-file";
 import { parseRequestSignature } from "./http-signature";
@@ -181,9 +182,11 @@ export const bodyLimitMiddleware = async (
   if (limitBytes === undefined) {
     return next();
   }
+  const received = c.req.raw;
   if (capRequestBody(c, limitBytes).isErr()) {
     return bodyTooLarge(c, limitBytes);
   }
+  keepAuthentication(received, c.req.raw);
   await next();
   if (bodyCapExceeded(c.req.raw) && c.res.status !== 413) {
     c.res = bodyTooLarge(c, limitBytes);

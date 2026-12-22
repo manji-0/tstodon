@@ -271,11 +271,13 @@ const publicSurfaceDocuments = async (
     viewerId === undefined ? undefined : sharedRead(() => loadViewerFilters(env.DB, viewerId));
   return renderMergedPage(
     [
-      pageSource(localStatuses.value, async (statuses) =>
-        (await mastodonStatuses(env, identity, statuses, viewerId)).asyncMap((documents) =>
-          attachFilteredToStatuses(env.DB, viewerId, "public", statuses, documents, filters?.()),
-        ),
-      ),
+      pageSource(localStatuses.value, async (statuses) => {
+        // Started before the render, so it shares the render's D1 rounds.
+        const filtersRead = filters?.();
+        return (await mastodonStatuses(env, identity, statuses, viewerId)).asyncMap((documents) =>
+          attachFilteredToStatuses(env.DB, viewerId, "public", statuses, documents, filtersRead),
+        );
+      }),
       pageSource(
         remoteStatuses.value.filter((status) => !Visibility.isRestricted(status.visibility)),
         async (statuses) =>
@@ -397,11 +399,13 @@ const feedDocuments = async (
   const filters = sharedRead(() => loadViewerFilters(env.DB, viewerId));
   return renderMergedPage(
     [
-      pageSource(statuses.value, async (shown) =>
-        (await mastodonStatuses(env, identity, shown, viewerId)).asyncMap((documents) =>
-          attachFilteredToStatuses(env.DB, viewerId, "home", shown, documents, filters()),
-        ),
-      ),
+      pageSource(statuses.value, async (shown) => {
+        // Started before the render, so it shares the render's D1 rounds.
+        const filtersRead = filters();
+        return (await mastodonStatuses(env, identity, shown, viewerId)).asyncMap((documents) =>
+          attachFilteredToStatuses(env.DB, viewerId, "home", shown, documents, filtersRead),
+        );
+      }),
       // The query already keeps followed actors' notes the viewer may see.
       pageSource(remote, async (shown) =>
         (await remoteTimelineDocuments(env, identity, shown, viewerId, () => true)).asyncMap(

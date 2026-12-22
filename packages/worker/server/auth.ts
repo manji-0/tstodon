@@ -123,6 +123,18 @@ export const authenticate = (
   return result;
 };
 
+/**
+ * Carry `from`'s authentication over to `to`, the same request with its body
+ * wrapped: middleware that replaces the request would otherwise have the
+ * route look the token up again.
+ */
+export const keepAuthentication = (from: Request, to: Request): void => {
+  const known = authentications.get(from);
+  if (known !== undefined) {
+    authentications.set(to, known);
+  }
+};
+
 const lookUpToken = async (request: Request, env: Env): Promise<Result<AuthContext, AuthError>> => {
   const presented = bearerToken(request);
   if (!presented) {
