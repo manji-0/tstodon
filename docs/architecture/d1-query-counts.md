@@ -83,36 +83,36 @@ Local D1 is in process and has no round trip, so without `--d1-rtt` the times ar
 
 ### Side-by-side results
 
-On an 18-core Mac, tstodon with the changes below and cfwdon `d3abf29`. Times are the median (p10-p90) in ms, of 20 runs without the delay and 10 with it; writes always 10. The public timelines ask for 15 entries because tstodon leaves replies out of them, as Mastodon does, and cfwdon does not.
+On an 18-core Mac that was also running other work, tstodon `e6433d0f` and cfwdon `e80da3d`. Times are the median (p10-p90) in ms over two passes, each of 20 runs without the delay and 10 with it; writes always 10. The public timelines ask for 15 entries because tstodon leaves replies out of them, as Mastodon does, and cfwdon does not.
 
-| Request                    |          tstodon |           cfwdon |    tstodon, 5 ms D1 |     cfwdon, 5 ms D1 | tstodon stmts / rounds | cfwdon stmts / rounds | tstodon rows r / w | cfwdon rows r / w |
-| -------------------------- | ---------------: | ---------------: | ------------------: | ------------------: | ---------------------: | --------------------: | -----------------: | ----------------: |
-| `verify_credentials`       |    4.8 (4.5-5.4) |    5.0 (4.6-5.4) |    28.0 (27.4-28.3) |    21.4 (20.7-23.1) |                  5 / 2 |                 6 / 2 |              9 / 0 |             4 / 0 |
-| `home(20)`                 | 11.7 (11.0-13.8) | 14.4 (13.4-16.4) |    81.1 (80.2-84.5) |    70.8 (67.0-73.0) |                 32 / 7 |                32 / 6 |           1002 / 0 |           741 / 0 |
-| `public local(15)`         |   8.7 (8.4-11.5) | 13.0 (12.4-15.3) |    65.8 (61.3-66.6) |    63.5 (61.2-65.2) |                 26 / 6 |                28 / 5 |            620 / 0 |           470 / 0 |
-| `public(15)`               |   9.1 (8.6-12.1) | 13.2 (12.6-14.9) |    64.4 (62.4-66.9) |    63.9 (61.8-66.0) |                 27 / 5 |                29 / 5 |            620 / 0 |           470 / 0 |
-| `tag(20)`                  |    9.3 (8.8-9.8) |   9.2 (8.6-10.9) |    73.3 (70.1-74.9) |    42.6 (39.8-44.5) |                 29 / 6 |                15 / 4 |            241 / 0 |           147 / 0 |
-| `list(20)`                 | 11.0 (10.7-14.8) | 13.9 (13.5-15.8) |    81.0 (77.2-82.4) |    85.1 (82.8-88.2) |                 32 / 7 |                33 / 8 |           1007 / 0 |           704 / 0 |
-| `status`                   |    8.0 (7.5-9.0) |    8.5 (8.1-8.8) |    71.1 (69.8-72.5) |    56.6 (53.8-58.7) |                 26 / 7 |                15 / 6 |             62 / 0 |            26 / 0 |
-| `context(10 replies)`      | 10.8 (10.4-11.8) |  10.5 (9.9-12.8) | 120.7 (117.5-123.5) |    74.3 (69.4-77.6) |                42 / 12 |                20 / 9 |            566 / 0 |           355 / 2 |
-| `account`                  |    5.1 (4.8-5.7) |    4.4 (4.0-5.2) |    35.1 (33.8-36.5) |    20.2 (18.4-21.7) |                  6 / 3 |                 3 / 2 |             14 / 0 |             2 / 0 |
-| `account statuses(20)`     |   9.6 (9.2-10.1) |    8.7 (8.2-9.1) |    89.1 (86.0-91.5) |    64.2 (63.6-67.1) |                 31 / 9 |                18 / 7 |            795 / 0 |           449 / 0 |
-| `relationships(2)`         |    4.5 (4.3-5.0) |    5.1 (4.9-6.0) |    21.0 (19.9-23.1) |    28.9 (26.9-29.9) |                 12 / 2 |                 5 / 2 |             21 / 0 |             6 / 0 |
-| `notifications(20)`        |  10.2 (9.8-10.6) | 14.9 (14.1-18.1) |    90.9 (87.7-91.6) |    73.1 (67.7-74.8) |                 36 / 7 |                39 / 6 |            638 / 0 |           272 / 0 |
-| `bookmarks(20)`            |    8.2 (7.9-8.8) |   9.3 (8.9-10.7) |    65.1 (63.3-67.0) |    65.2 (62.3-66.6) |                 27 / 6 |                25 / 6 |            251 / 0 |           142 / 0 |
-| `favourites(20)`           |   8.5 (7.9-13.2) |   9.5 (9.1-12.4) |    65.2 (59.8-67.0) |    65.4 (62.6-66.8) |                 27 / 6 |                25 / 6 |            251 / 0 |           142 / 0 |
-| `conversations`            | 10.5 (10.1-12.1) |    8.6 (8.3-9.1) | 105.0 (102.6-106.0) |    50.4 (49.2-52.1) |                 39 / 8 |                20 / 5 |            249 / 0 |           113 / 0 |
-| `POST status(tag+mention)` | 23.4 (22.6-24.7) | 15.7 (14.3-19.2) | 239.5 (238.1-245.6) | 103.0 (100.0-106.4) |                64 / 28 |               25 / 12 |           246 / 42 |           62 / 31 |
-| `POST favourite`           | 16.7 (15.4-25.2) |    9.1 (8.7-9.4) | 135.3 (132.2-137.9) |    70.5 (68.7-73.0) |                42 / 15 |                19 / 9 |           163 / 16 |            30 / 6 |
-| `POST reblog`              | 22.4 (21.5-31.4) | 13.7 (12.8-15.4) | 202.5 (196.9-206.9) | 122.2 (116.7-124.7) |                52 / 23 |               37 / 14 |           211 / 32 |           85 / 15 |
-| `POST bookmark`            |    9.3 (8.9-9.6) |  10.7 (9.6-10.8) |    87.7 (86.3-90.2) |    74.7 (71.2-76.3) |                 28 / 9 |                23 / 9 |             80 / 7 |            30 / 4 |
-| `POST follow`              |  10.2 (9.6-11.3) |    6.6 (6.4-7.0) |    83.8 (82.1-86.6) |    36.4 (34.4-37.7) |                27 / 11 |                 6 / 5 |            40 / 17 |            7 / 10 |
+| Request                    |          tstodon |           cfwdon |  tstodon, 5 ms D1 |     cfwdon, 5 ms D1 | tstodon stmts / rounds | cfwdon stmts / rounds | tstodon rows r / w | cfwdon rows r / w |
+| -------------------------- | ---------------: | ---------------: | ----------------: | ------------------: | ---------------------: | --------------------: | -----------------: | ----------------: |
+| `verify_credentials`       |    5.7 (4.4-7.8) |    6.3 (5.1-6.9) |  21.2 (20.4-22.2) |    22.9 (21.9-24.8) |                  5 / 2 |                 6 / 2 |              9 / 0 |             4 / 0 |
+| `home(20)`                 |  10.8 (9.2-13.4) | 15.8 (13.9-19.0) |  49.4 (46.3-52.9) |    73.8 (69.0-81.6) |                 32 / 4 |                32 / 6 |           1072 / 0 |           741 / 0 |
+| `public local(15)`         |    6.9 (6.5-8.5) | 13.7 (12.9-17.1) |  30.7 (29.3-32.6) |    65.4 (61.7-71.2) |                 26 / 3 |                28 / 5 |            644 / 0 |           470 / 0 |
+| `public(15)`               |    7.3 (6.3-8.8) | 14.2 (12.5-18.2) |  30.9 (28.2-32.1) |    65.5 (61.7-72.9) |                 27 / 3 |                29 / 5 |            644 / 0 |           470 / 0 |
+| `tag(20)`                  |    6.5 (6.0-8.3) |   9.5 (8.3-11.7) |  30.1 (28.5-32.1) |    43.7 (40.0-45.2) |                 28 / 3 |                15 / 4 |            254 / 0 |           146 / 0 |
+| `list(20)`                 |  10.4 (8.9-12.3) | 17.1 (14.7-20.7) |  49.1 (46.6-50.7) |    93.1 (84.1-97.4) |                 31 / 4 |                33 / 8 |           1026 / 0 |           704 / 0 |
+| `status`                   |    6.7 (5.9-7.8) |  10.2 (9.0-12.4) |  38.3 (34.4-40.2) |    61.1 (53.3-62.9) |                 26 / 4 |                15 / 6 |             65 / 0 |            26 / 0 |
+| `context(10 replies)`      |   9.2 (7.3-11.7) | 11.9 (10.0-15.2) |  72.4 (68.6-76.3) |    78.7 (73.1-81.8) |                 41 / 8 |                20 / 9 |            581 / 0 |           355 / 2 |
+| `account`                  |    4.2 (4.0-6.3) |    4.1 (3.8-5.7) |  20.5 (19.6-21.7) |    21.2 (19.8-22.7) |                  6 / 2 |                 3 / 2 |             14 / 0 |             2 / 0 |
+| `account statuses(20)`     |  12.0 (7.6-19.8) |  16.2 (9.6-22.1) |  39.5 (38.5-41.3) |    66.8 (63.5-71.6) |                 28 / 4 |                18 / 7 |            800 / 0 |           448 / 0 |
+| `relationships(2)`         |   5.8 (4.0-18.4) |   5.5 (4.5-18.1) |  20.9 (19.8-22.3) |    28.9 (28.0-32.0) |                 12 / 2 |                 5 / 2 |             21 / 0 |             6 / 0 |
+| `notifications(20)`        |  11.7 (8.5-16.2) | 22.8 (16.4-30.5) |  48.2 (45.6-50.5) |    80.1 (68.5-85.4) |                 37 / 5 |                39 / 6 |            673 / 0 |           272 / 0 |
+| `bookmarks(20)`            |   9.6 (6.8-14.8) | 14.6 (10.2-19.3) |  38.6 (36.4-42.4) |    67.9 (64.4-70.1) |                 27 / 4 |                25 / 6 |            264 / 0 |           141 / 0 |
+| `favourites(20)`           |   9.8 (6.4-13.6) | 15.7 (11.5-27.5) |  38.9 (35.2-41.2) |    66.6 (61.2-71.2) |                 27 / 4 |                25 / 6 |            264 / 0 |           141 / 0 |
+| `conversations`            |  11.2 (7.6-13.1) |  13.0 (9.7-16.7) |  53.6 (50.0-55.4) |    50.6 (47.6-55.4) |                 38 / 6 |                20 / 5 |            255 / 0 |           113 / 0 |
+| `POST status(tag+mention)` | 24.8 (17.2-31.6) | 23.2 (17.4-32.3) |  92.1 (90.1-96.2) |  100.5 (96.5-106.7) |                63 / 12 |               25 / 12 |           250 / 42 |           62 / 31 |
+| `POST favourite`           |  12.6 (9.1-16.2) |  11.3 (8.2-16.2) |  67.5 (64.8-71.8) |    69.8 (66.0-73.3) |                 42 / 9 |                19 / 9 |           169 / 16 |            30 / 6 |
+| `POST reblog`              | 17.0 (13.2-22.4) | 13.5 (11.4-17.8) | 94.5 (88.4-100.2) | 118.4 (115.2-126.8) |                49 / 11 |               37 / 14 |           211 / 32 |           85 / 15 |
+| `POST bookmark`            |   6.6 (5.8-11.0) |  10.9 (8.7-13.6) |  45.0 (43.3-47.3) |    74.6 (69.3-89.6) |                 29 / 5 |                23 / 9 |             83 / 7 |            30 / 4 |
+| `POST follow`              |   8.6 (7.3-38.7) |    6.4 (5.3-9.0) |  59.4 (57.5-61.7) |    35.3 (34.4-39.3) |                 26 / 8 |                 6 / 5 |            40 / 17 |            7 / 10 |
 
-Without the delay, tstodon is faster on home, public and list timelines and on notifications. cfwdon is faster on posting, favouriting, boosting and following. With 5 ms per D1 call, cfwdon is level or ahead on every row but `list` and `relationships`, most likely because it waits on D1 fewer times in a row (inferred from the rounds, not profiled).
+With 5 ms per D1 call, tstodon is faster on every row but `conversations` and `POST follow`; `verify_credentials`, `account`, `context`, `POST status` and `POST favourite` are within 10%. Without the delay, cfwdon is still faster on posting, favouriting, boosting and following, where tstodon runs more statements. tstodon reads more rows on every request.
 
 Read the rounds as a lower bound on that wait. A round starts only when no statement is in flight, so a chain of statements that overlaps another one counts once: `verify_credentials` is 2 rounds on both servers and still differs in time. The delay also changes what overlaps, so a write's rounds differ between runs with and without it. The rounds in this table are from the run without the delay, and those in the next table from runs with it.
 
-### Round trips removed with it
+### Round trips removed first
 
 - **One token lookup per write.** The body limit replaces the request, and the memoized authentication was keyed on the request, so every request with a body looked its token up twice. `keepAuthentication` carries it over (`authenticate-once.test.ts`).
 - **A status and its media ids in one batch.** `readStatusById` read them one after the other.
@@ -136,6 +136,41 @@ tstodon before and after, 5 ms per D1 call, medians of 10 runs (min-max) from al
 | `POST reblog`              | 223 (219-233) | 201 (192-207) | 24 → 20 |
 | `POST bookmark`            | 102 (100-118) |    86 (82-90) |  11 → 9 |
 | `POST follow`              |   93 (90-100) |    83 (80-87) | 12 → 11 |
+
+### Concurrent reads as one call
+
+A page renders from about twenty reads started together, and each was a D1 call of its own. `readBatching` (`server/read-batching.ts`, installed by `app/middleware/00.read-batching.ts`) gives each request a `DB` that sends the reads started at the same moment as one `db.batch`, so the stores keep one function per read. Only statements that read are held back; when a batch fails, each of its reads runs alone, so one that fails fails alone.
+
+That pays only for reads that start together, so the rest of the change is about starting them together:
+
+- **Render in fewer waves.** `renderLocalStatuses` reads what statuses and accounts render from in one round, and a page query returns its media ids and mentioned accounts with its rows.
+- **A post's writes in one batch.** `POST /statuses` inserts the status, its mentions and its quote policy together, and renders the answer while it notifies and enqueues.
+- **Checks side by side.** Favourites, boosts and follows run their independent checks at once.
+
+tstodon before (`6e816884`) and after (`e6433d0f`), 5 ms per D1 call, medians (p10-p90) of 20 samples from interleaved builds. The answers have the same length.
+
+| Request                    |          Before, ms |         After, ms | Change |  Rounds |          Rows r / w |
+| -------------------------- | ------------------: | ----------------: | -----: | ------: | ------------------: |
+| `verify_credentials`       |    28.2 (27.1-30.0) |  21.2 (20.4-22.2) |   −25% |   2 → 2 |               9 / 0 |
+| `home(20)`                 |    83.2 (79.7-85.7) |  49.4 (46.3-52.9) |   −41% |   7 → 4 | 1002 / 0 → 1072 / 0 |
+| `public local(15)`         |    67.1 (63.1-70.9) |  30.7 (29.3-32.6) |   −54% |   6 → 3 |   620 / 0 → 644 / 0 |
+| `public(15)`               |    66.5 (63.5-69.3) |  30.9 (28.2-32.1) |   −53% |   5 → 3 |   620 / 0 → 644 / 0 |
+| `tag(20)`                  |    73.6 (67.4-76.1) |  30.1 (28.5-32.1) |   −59% |   6 → 3 |   241 / 0 → 254 / 0 |
+| `list(20)`                 |    84.3 (80.4-85.6) |  49.1 (46.6-50.7) |   −42% |   7 → 4 | 1007 / 0 → 1026 / 0 |
+| `status`                   |    72.8 (69.9-78.4) |  38.3 (34.4-40.2) |   −47% |   7 → 4 |     62 / 0 → 65 / 0 |
+| `context(10 replies)`      | 124.6 (120.2-130.2) |  72.4 (68.6-76.3) |   −42% |  12 → 8 |   566 / 0 → 581 / 0 |
+| `account`                  |    36.6 (35.2-40.5) |  20.5 (19.6-21.7) |   −44% |   3 → 2 |              14 / 0 |
+| `account statuses(20)`     |    91.9 (88.3-95.8) |  39.5 (38.5-41.3) |   −57% |   9 → 4 |   795 / 0 → 800 / 0 |
+| `relationships(2)`         |    21.3 (19.2-22.3) |  20.9 (19.8-22.3) |    −2% |   2 → 2 |              21 / 0 |
+| `notifications(20)`        |    91.1 (87.3-96.1) |  48.2 (45.6-50.5) |   −47% |   7 → 5 |   638 / 0 → 673 / 0 |
+| `bookmarks(20)`            |    67.4 (64.1-69.3) |  38.6 (36.4-42.4) |   −43% |   6 → 4 |   251 / 0 → 264 / 0 |
+| `favourites(20)`           |    66.5 (61.4-71.4) |  38.9 (35.2-41.2) |   −41% |   6 → 4 |   251 / 0 → 264 / 0 |
+| `conversations`            |  102.3 (98.1-105.3) |  53.6 (50.0-55.4) |   −48% |   8 → 6 |   249 / 0 → 255 / 0 |
+| `POST status(tag+mention)` | 237.2 (226.5-245.3) |  92.1 (90.1-96.2) |   −61% | 25 → 12 | 246 / 42 → 250 / 42 |
+| `POST favourite`           | 134.4 (129.6-141.9) |  67.5 (64.8-71.8) |   −50% |  15 → 9 | 163 / 16 → 169 / 16 |
+| `POST reblog`              | 196.0 (192.1-211.4) | 94.5 (88.4-100.2) |   −52% | 20 → 11 |            211 / 32 |
+| `POST bookmark`            |    87.4 (82.9-92.4) |  45.0 (43.3-47.3) |   −49% |   9 → 5 |     80 / 7 → 83 / 7 |
+| `POST follow`              |    83.2 (80.6-88.4) |  59.4 (57.5-61.7) |   −29% |  11 → 8 |             40 / 17 |
 
 ## Changes on this branch
 
@@ -254,16 +289,15 @@ The remaining DO requests on writes are the rate limiter's exact buckets (one pe
 
 <!-- derived-from #results -->
 
-| Area                                                | Cheaper server | Why                                                                                                                                                                                                                        |
-| --------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Single status, tag, account statuses, conversations | cfwdon         | cfwdon renders through one two-wave preload. tstodon's `renderLocalStatuses` is still 7 to 8 serial rounds: reply and boost passes, then quotes, then two waves, then `presentedAccounts`, then move targets.              |
-| Write paths                                         | cfwdon         | tstodon still screens and inserts a notification inline, and runs about 10 serial checks before the insert in `POST /statuses`. cfwdon builds notifications on read.                                                       |
-| Auth                                                | tstodon        | One statement joins token, account, role and moderation, and the result is memoized per request. cfwdon also needs one statement but resolves the token again in the rate limiter (an isolate cache absorbs most of that). |
-| Notifications                                       | about even     | cfwdon derives notifications from 13 collectors on every read. tstodon reads a table but loads the page's statuses twice.                                                                                                  |
+| Area          | Cheaper server | Why                                                                                                                                                                                                                        |
+| ------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Conversations | cfwdon         | tstodon takes 6 serial rounds to cfwdon's 5, and twice the statements.                                                                                                                                                     |
+| Write paths   | cfwdon         | tstodon still screens and inserts a notification inline, so a favourite, boost or follow runs more statements than on cfwdon, which builds notifications on read. `POST follow` takes 8 rounds to cfwdon's 5.              |
+| Auth          | tstodon        | One statement joins token, account, role and moderation, and the result is memoized per request. cfwdon also needs one statement but resolves the token again in the rate limiter (an isolate cache absorbs most of that). |
+| Notifications | about even     | cfwdon derives notifications from 13 collectors on every read. tstodon reads a table but loads the page's statuses twice.                                                                                                  |
 
 Next steps, in order of expected payoff:
 
-1. tstodon: flatten `renderLocalStatuses` into the two-wave shape cfwdon uses.
-2. tstodon: move notification screening and insertion for favourites, boosts and follows after the response, as Mastodon does with its workers. Tests that read notifications right after the request would then need to wait for `waitUntil`. An undo sent right after the action could also run before the insert and leave a stale notification, so the insert has to check that the favourite, boost or follow still exists.
-3. cfwdon: fill the boost-target embed preloads in `notifications/status_preload.rs` and `streaming_home_batch.rs`, which still look up local targets one by one.
-4. cfwdon: record deferred work's D1 time in its own bucket. It is currently charged to the next request on the isolate, which feeds the load-shed heuristic (see Caveats in cfwdon's `api-latency.md`, which is not in this repository).
+1. tstodon: move notification screening and insertion for favourites, boosts and follows after the response, as Mastodon does with its workers. Tests that read notifications right after the request would then need to wait for `waitUntil`. An undo sent right after the action could also run before the insert and leave a stale notification, so the insert has to check that the favourite, boost or follow still exists.
+2. cfwdon: fill the boost-target embed preloads in `notifications/status_preload.rs` and `streaming_home_batch.rs`, which still look up local targets one by one.
+3. cfwdon: record deferred work's D1 time in its own bucket. It is currently charged to the next request on the isolate, which feeds the load-shed heuristic (see Caveats in cfwdon's `api-latency.md`, which is not in this repository).
