@@ -9,7 +9,7 @@ import { newEntityId } from "./ids";
 import { findFollowKind } from "./follow-store";
 import { findOutboundFollow } from "./outbound-follow-store";
 import { SUPPRESSED_ACCOUNT_IDS_SQL } from "./block-mute-store";
-import { hydrateStatusRows, STATUS_SELECT } from "./status-store";
+import { hydrateStatusRows, STATUS_PAGE_SELECT } from "./status-store";
 import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import { RemoteAccountId } from "./remote-account-id";
 import {
@@ -391,7 +391,7 @@ const listTimelineRows = async (
   // most `limit` statuses per member instead of every status they wrote.
   const { results } = await db
     .prepare(
-      `SELECT ${STATUS_SELECT} FROM statuses WHERE id IN (
+      `SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
            SELECT page.id FROM account_list_members member
            JOIN statuses page ON page.id IN (
              SELECT id FROM statuses

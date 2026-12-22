@@ -4,7 +4,7 @@ import { z } from "zod";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
 import { SUPPRESSED_ACCOUNT_IDS_SQL } from "./block-mute-store";
 import { hashtagUses } from "./hashtags";
-import { hydrateStatusRows, statusSelect } from "./status-store";
+import { hydrateStatusRows, STATUS_PAGE_SELECT, statusSelect } from "./status-store";
 import {
   cursorFragment,
   MODERATED_ACCOUNTS_SQL,
@@ -68,7 +68,7 @@ export const listTagStatuses = async (
     const all = filters.all.map(() => ` AND ${tagged}`).join("");
     const none = filters.none.map(() => ` AND NOT ${tagged}`).join("");
     const onlyMedia = filters.onlyMedia ? ` ${WITH_MEDIA_SQL}` : "";
-    const sql = `SELECT ${statusSelect} FROM local_status_tags tag_index
+    const sql = `SELECT ${STATUS_PAGE_SELECT} FROM local_status_tags tag_index
          CROSS JOIN statuses ON statuses.id = tag_index.status_id
          WHERE tag_index.tag = ? AND kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL}
            AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
@@ -101,7 +101,7 @@ export const listLinkStatuses = async (
     const { where, order, binds } = cursorFragment(cursor);
     const { results } = await db
       .prepare(
-        `SELECT ${statusSelect} FROM statuses
+        `SELECT ${STATUS_PAGE_SELECT} FROM statuses
          WHERE card_url = ? AND kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL}
          AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
          ${where} ${order} LIMIT ?`,

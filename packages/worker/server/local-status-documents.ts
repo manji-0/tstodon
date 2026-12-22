@@ -33,7 +33,7 @@ import { findAccountsByIds } from "./account-store";
 import { findPollsByStatusIds, type PollRecord } from "./poll-store";
 import { findQuotesByQuoting, findStatusQuotePolicies, type QuotePolicy } from "./quote-store";
 import { mentionEntities } from "./mention-documents";
-import { listStatusMentions } from "./mention-store";
+import { findMentionedAccounts, listStatusMentions } from "./mention-store";
 import { inReplyToAccountId } from "./remote-account-id";
 import { findRemoteActorsByUris } from "./remote-actor-store";
 import { mastodonRemoteStatuses, mastodonShallowRemoteStatuses } from "./remote-status-documents";
@@ -238,6 +238,7 @@ const readStatusParts = async (
     following,
     replyLinks,
     mentions,
+    mentionedAccounts,
     taggedCollectionsOf,
   ] = await Promise.all([
     findAccountsByIds(env.DB, accountIds),
@@ -256,6 +257,7 @@ const readStatusParts = async (
       : ok(new Set<string>()),
     listStatusReplyLinks(env.DB, noteIds),
     listStatusMentions(env.DB, noteIds),
+    findMentionedAccounts(env.DB, noteIds),
     taggedCollectionDocuments(
       env,
       identity,
@@ -274,6 +276,7 @@ const readStatusParts = async (
     following,
     replyLinks,
     mentions,
+    mentionedAccounts,
     taggedCollectionsOf,
   };
 };
@@ -305,6 +308,7 @@ const mergedParts = (left: StatusParts, right: StatusParts): StatusParts => ({
   following: mergedSets(left.following, right.following),
   replyLinks: mergedMaps(left.replyLinks, right.replyLinks),
   mentions: mergedMaps(left.mentions, right.mentions),
+  mentionedAccounts: mergedMaps(left.mentionedAccounts, right.mentionedAccounts),
   taggedCollectionsOf: (status) => [
     ...left.taggedCollectionsOf(status),
     ...right.taggedCollectionsOf(status),
@@ -454,6 +458,7 @@ const renderLocalStatuses = async (
     following: viewerFollowing,
     replyLinks,
     mentions: mentionsResult,
+    mentionedAccounts: mentionedLocals,
     taggedCollectionsOf,
   } = parts;
 
@@ -492,32 +497,26 @@ const renderLocalStatuses = async (
   const mentions = mentionsResult.isOk()
     ? mentionsResult.value
     : new Map<string, { accountIds: ReadonlyArray<string>; actorUris: ReadonlyArray<string> }>();
-  const mentionedLocalIds = [...mentions.values()].flatMap((entry) => entry.accountIds);
 
-  const [presented, threadRoots, replyParents, mentionedLocals, mentionedActors] =
-    await Promise.all([
-      presentedAccounts(
-        env,
-        identity,
-        viewerId,
-        [...accounts.values()],
-        [],
-        instanceEmojis,
-        authorReads,
-      ),
-      mutedSet.size > 0 ? resolveThreadRootStatusIds(env.DB, [...byId.values()]) : undefined,
-      replyUris.isOk() && replyUris.value.size > 0
-        ? findRemoteStatusRefsByObjectUris(env.DB, [...replyUris.value.values()])
-        : undefined,
-      findAccountsByIds(
-        env.DB,
-        mentionedLocalIds.filter((id) => !accounts.has(id)),
-      ),
-      findRemoteActorsByUris(
-        env.DB,
-        [...mentions.values()].flatMap((entry) => entry.actorUris),
-      ),
-    ]);
+  const [presented, threadRoots, replyParents, mentionedActors] = await Promise.all([
+    presentedAccounts(
+      env,
+      identity,
+      viewerId,
+      [...accounts.values()],
+      [],
+      instanceEmojis,
+      authorReads,
+    ),
+    mutedSet.size > 0 ? resolveThreadRootStatusIds(env.DB, [...byId.values()]) : undefined,
+    replyUris.isOk() && replyUris.value.size > 0
+      ? findRemoteStatusRefsByObjectUris(env.DB, [...replyUris.value.values()])
+      : undefined,
+    findRemoteActorsByUris(
+      env.DB,
+      [...mentions.values()].flatMap((entry) => entry.actorUris),
+    ),
+  ]);
   if (presented.isErr()) {
     return err(presented.error);
   }

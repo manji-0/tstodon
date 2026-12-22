@@ -468,10 +468,11 @@ export const mastodonAccountDocument = async (
     account.id,
   ),
 ): Promise<ApiAccountJSON> => {
-  const [counts, profileResult, emojis] = await Promise.all([
+  const [counts, profileResult, emojis, moveTargets] = await Promise.all([
     accountCounts(env.DB, account.id),
     profileRead,
     loadCustomEmojis(env, identity.mediaPublicBaseUrl),
+    listAccountMoveTargets(env.DB, [account.id]),
   ]);
   const profile = profileResult.isOk() ? profileResult.value : EMPTY_ACCOUNT_PROFILE;
   const [fieldMentions, viewer] = await Promise.all([
@@ -489,13 +490,7 @@ export const mastodonAccountDocument = async (
   );
   return (
     (
-      await withLocalMoves(
-        env,
-        identity,
-        viewerId,
-        new Map([[account.id, document]]),
-        await listAccountMoveTargets(env.DB, [account.id]),
-      )
+      await withLocalMoves(env, identity, viewerId, new Map([[account.id, document]]), moveTargets)
     ).get(account.id) ?? document
   );
 };

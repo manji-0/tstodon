@@ -373,27 +373,29 @@ const announceLocalNote = async (
       );
     }
   };
-  const [thread, federated] = await Promise.all([
-    noteThread(env.DB, note.id, input.replyTo, user.id),
+  // Followers who asked for notifications on this account's posts get a
+  // `status` notification when the note reaches their home, from queued
+  // jobs a page of followers at a time. The notification policy still
+  // decides delivery.
+  const notifyFollowers = async (): Promise<Result<void, RepositoryError>> => {
+    const thread = await noteThread(env.DB, note.id, input.replyTo, user.id);
+    return thread.isErr()
+      ? err(thread.error)
+      : notifyLocalNoteFollowers(env, note, {
+          visibility: note.visibility,
+          thread: thread.value,
+          language: note.language,
+          addressed: new Set(mentionedAccounts.map((account) => account.id)),
+        });
+  };
+  const [followersNotified, federated] = await Promise.all([
+    notifyFollowers(),
     // The note, its media and its quote are already stored, so a failure to
     // read them back neither federates it without them nor fails it half
     // done: its `Create` is retried later (FED-14).
     federates ? readNoteObject(env, identity, user, note, "Create") : undefined,
     notifyMentioned(),
   ]);
-  // Followers who asked for notifications on this account's posts get a
-  // `status` notification when the note reaches their home, from queued
-  // jobs a page of followers at a time. The notification policy still
-  // decides delivery.
-  if (thread.isErr()) {
-    return err(thread.error);
-  }
-  const followersNotified = await notifyLocalNoteFollowers(env, note, {
-    visibility: note.visibility,
-    thread: thread.value,
-    language: note.language,
-    addressed: new Set(mentionedAccounts.map((account) => account.id)),
-  });
   // The note is stored: failing the publish now would leave it unfederated
   // and have the client post it again. The notifications are lost instead.
   if (followersNotified.isErr()) {

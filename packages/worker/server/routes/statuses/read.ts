@@ -156,7 +156,9 @@ export const getV1StatusesById = async (c: Context<{ Bindings: Env }, "/api/v1/s
     return c.json({ error: "Record not found", kind: "NotFound" }, 404);
   }
   // As Mastodon's `show`, a stale quote's stamp is checked again, off the request path.
-  await requestQuoteRefresh(c.env, c.req.param("id"));
+  if (document.value.quote !== null) {
+    await requestQuoteRefresh(c.env, c.req.param("id"));
+  }
   return c.json(document.value);
 };
 

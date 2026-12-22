@@ -1,6 +1,16 @@
 import { z } from "zod";
 import { err, ok, type Result } from "neverthrow";
-import { jsonStringArray, type RepositoryError, runD1, runD1Batch } from "./d1";
+import type { LocalAccount } from "@tstodon/domain";
+import { accountFromRow, AccountRowSchema } from "./account-store";
+import {
+  jsonStringArray,
+  okValues,
+  parseRows,
+  type RepositoryError,
+  runD1,
+  runD1Batch,
+  sqlInJsonEach,
+} from "./d1";
 import { d1PrepareTyped, queryTyped } from "./typed-sql";
 import {
   deleteRemoteStatusRemoteMentions as deleteRemoteStatusRemoteMentionsSql,
@@ -216,6 +226,30 @@ export type StatusMentions = Readonly<{
   accountIds: ReadonlyArray<string>;
   actorUris: ReadonlyArray<string>;
 }>;
+
+/** The local accounts the local notes `statusIds` show as mentions, keyed by account id. */
+export const findMentionedAccounts = async (
+  db: D1Database,
+  statusIds: ReadonlyArray<string>,
+): Promise<Result<ReadonlyMap<string, LocalAccount>, RepositoryError>> =>
+  statusIds.length === 0
+    ? ok(new Map<string, LocalAccount>())
+    : runD1(async () => {
+        const { results } = await db
+          .prepare(
+            `SELECT id, username, access_email, display_name, locked, default_post_visibility,
+               default_quote_policy, public_key_pem, private_key_jwk, created_at,
+               COALESCE(bio_text, '') AS bio_text
+             FROM accounts WHERE id IN (
+               SELECT account_id FROM status_mentions
+               WHERE status_id ${sqlInJsonEach()} AND silent = 0
+             )`,
+          )
+          .bind(jsonStringArray(statusIds))
+          .all();
+        const accounts = okValues(parseRows(AccountRowSchema, results).map(accountFromRow));
+        return new Map(accounts.map((account) => [account.id, account]));
+      });
 
 /** The mentions of each of `statusIds`, keyed by status id, read by the two queries given. */
 const groupMentions = async (
