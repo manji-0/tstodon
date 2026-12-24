@@ -179,7 +179,7 @@ What still ran in series was mostly around a write: finding the status, checking
 - **A notification is decided in one round** (`judgeNotification`), and beside the write for a favourite, a boost and a follow (`judgeAhead`). Its row is still stored before the response. A mention waits for its post, whose thread and mentions the checks read.
 - **A status brings its author's standing and block with it** (`findShownStatusAnywhere`).
 - **A single status renders beside its visibility check.** A refused one costs the render's reads.
-- **An activity is signed beside the notification's insert**, and stored after it: writes stay in order.
+- **An activity is signed beside the notification's insert**, and stored after it: writes stay in order. [The next change](#a-posts-notifications-and-create-in-one-batch) puts both in one batch.
 - **Threads and conversations render the statuses they hold** instead of reading them again.
 
 tstodon before (`c2a0afa3`) and after (`f6772503`), 5 ms per D1 call, medians (p10-p90) of 20 samples from interleaved builds. Requests not listed kept their rounds. The answers have the same length.
@@ -196,6 +196,24 @@ tstodon before (`c2a0afa3`) and after (`f6772503`), 5 ms per D1 call, medians (p
 | `POST follow`              |  61.2 (58.5-64.7) | 42.7 (39.8-50.7) |   −30% |  8 → 5 |
 
 The same range moved the Worker from Prisma TypedSQL to Drizzle. Compiling a statement on every call made most requests 5% to 16% slower without the delay; [compiling it once](./drizzle-conventions.md#write-a-statement) leaves reads about 5% (0.1 to 0.7 ms) slower than before the move.
+
+### A post's notifications and `Create` in one batch
+
+After the note was stored, a post still ran four rounds in series: the checks and the render, a second read for what the checks had found, the notification, then the `Create`. They are two now.
+
+- **A mention's status is read with the other policy checks.** `notificationDisposition` used to read it afterwards, to learn whether it is direct. A mention whose sender the recipient follows now reads it for nothing, in the same round.
+- **A note's mentions and their accounts are read at once** (`loadNotesMentions`).
+- **The mentions' notifications go in one batch with the `Create`** (`judgedWrites`), and a boost's notification with its `Announce`. Several mentions are decided at once. When the batch fails, the activity is stored without them and each notification is recorded on its own (`mention-notification-batch.test.ts`).
+
+tstodon before (`d138b559`) and after (`37747dc7`), and cfwdon `9c7f503`, medians (p10-p90) from interleaved builds, of 20 samples with the delay and 10 without. Compare the columns with each other and not with the tables above, which are from another run.
+
+| Request                              |       Before, ms |        After, ms |       cfwdon, ms | Rounds |
+| ------------------------------------ | ---------------: | ---------------: | ---------------: | -----: |
+| `POST status(tag+mention)`, 5 ms D1  | 62.2 (59.8-64.6) | 47.2 (45.4-50.9) | 41.4 (38.1-44.6) |  7 → 6 |
+| `POST status(tag+mention)`, no delay | 14.5 (12.9-15.9) | 14.2 (13.3-16.2) | 12.7 (11.7-14.7) |  7 → 6 |
+| `POST reblog`, 5 ms D1               | 55.9 (52.0-65.5) | 55.3 (51.7-67.0) | 66.7 (62.4-80.6) |  6 → 5 |
+
+The rounds show one fewer for the post, but it waits for two fewer: the last one counted is the notification's stream event, which starts as the response leaves. A boost takes no less time: its answer renders beside the `Announce`, and that render still takes two rounds, because it reads the boosted status again.
 
 ## Changes on this branch
 
@@ -317,12 +335,13 @@ The remaining DO requests on writes are the rate limiter's exact buckets (one pe
 | Area          | Cheaper server | Why                                                                                                                                                                                                                        |
 | ------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Conversations | cfwdon         | Both take 5 serial rounds; tstodon runs nearly twice the statements.                                                                                                                                                       |
-| Write paths   | cfwdon         | tstodon still screens and inserts a notification inline, so a favourite, boost or follow runs more statements than on cfwdon, which builds notifications on read. `POST status` takes 7 rounds to cfwdon's 5.              |
+| Write paths   | cfwdon         | tstodon still screens and inserts a notification inline, so a favourite, boost or follow runs more statements than on cfwdon, which builds notifications on read. `POST status` runs 64 statements to cfwdon's 21.         |
 | Auth          | tstodon        | One statement joins token, account, role and moderation, and the result is memoized per request. cfwdon also needs one statement but resolves the token again in the rate limiter (an isolate cache absorbs most of that). |
 | Notifications | about even     | cfwdon derives notifications from 13 collectors on every read. tstodon reads a table but loads the page's statuses twice.                                                                                                  |
 
 Next steps, in order of expected payoff:
 
 1. tstodon: move notification screening and insertion for favourites, boosts and follows after the response, as Mastodon does with its workers. Tests that read notifications right after the request would then need to wait for `waitUntil`. An undo sent right after the action could also run before the insert and leave a stale notification, so the insert has to check that the favourite, boost or follow still exists.
-2. cfwdon: fill the boost-target embed preloads in `notifications/status_preload.rs` and `streaming_home_batch.rs`, which still look up local targets one by one.
-3. cfwdon: record deferred work's D1 time in its own bucket. It is currently charged to the next request on the isolate, which feeds the load-shed heuristic (see Caveats in cfwdon's `api-latency.md`, which is not in this repository).
+2. tstodon: render a new boost from the boosted status the request already holds. The render reads it again, in a round the answer waits for.
+3. cfwdon: fill the boost-target embed preloads in `notifications/status_preload.rs` and `streaming_home_batch.rs`, which still look up local targets one by one.
+4. cfwdon: record deferred work's D1 time in its own bucket. It is currently charged to the next request on the isolate, which feeds the load-shed heuristic (see Caveats in cfwdon's `api-latency.md`, which is not in this repository).
