@@ -1,14 +1,15 @@
-import { asc, eq } from "drizzle-orm";
-import { qb } from "../builder";
+import { asc, eq, sql } from "drizzle-orm";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const deleteCustomEmoji = (id: string) =>
+export const deleteCustomEmoji = statement<[id: string]>((id) =>
   qb
     .delete(t.customEmojis)
     .where(eq(t.customEmojis.id, id))
-    .returning({ object_key: t.customEmojis.objectKey });
+    .returning({ object_key: t.customEmojis.objectKey }),
+);
 
-export const findCustomEmojiById = (id: string) =>
+export const findCustomEmojiById = statement<[id: string]>((id) =>
   qb
     .select({
       id: t.customEmojis.id,
@@ -22,9 +23,10 @@ export const findCustomEmojiById = (id: string) =>
     })
     .from(t.customEmojis)
     .where(eq(t.customEmojis.id, id))
-    .limit(1);
+    .limit(1),
+);
 
-export const findCustomEmojiByShortcode = (shortcode: string) =>
+export const findCustomEmojiByShortcode = statement<[shortcode: string]>((shortcode) =>
   qb
     .select({
       id: t.customEmojis.id,
@@ -38,18 +40,21 @@ export const findCustomEmojiByShortcode = (shortcode: string) =>
     })
     .from(t.customEmojis)
     .where(eq(t.customEmojis.shortcode, shortcode))
-    .limit(1);
+    .limit(1),
+);
 
-export const insertCustomEmoji = (
-  id: string,
-  shortcode: string,
-  objectKey: string,
-  contentType: string,
-  visibleInPicker: number,
-  category: string | null,
-  now: string,
-  imageFileSize: number,
-) =>
+export const insertCustomEmoji = statement<
+  [
+    id: string,
+    shortcode: string,
+    objectKey: string,
+    contentType: string,
+    visibleInPicker: number,
+    category: string | null,
+    now: string,
+    imageFileSize: number,
+  ]
+>((id, shortcode, objectKey, contentType, visibleInPicker, category, now, imageFileSize) =>
   qb.insert(t.customEmojis).values({
     id: id,
     shortcode: shortcode,
@@ -60,9 +65,10 @@ export const insertCustomEmoji = (
     createdAt: now,
     updatedAt: now,
     imageFileSize: imageFileSize,
-  });
+  }),
+);
 
-export const listCustomEmojiRows = () =>
+export const listCustomEmojiRows = statement<[]>(() =>
   qb
     .select({
       id: t.customEmojis.id,
@@ -75,41 +81,43 @@ export const listCustomEmojiRows = () =>
       disabled: t.customEmojis.disabled,
     })
     .from(t.customEmojis)
-    .orderBy(asc(t.customEmojis.shortcode));
+    .orderBy(asc(t.customEmojis.shortcode)),
+);
 
-export const replaceCustomEmojiImage = (
-  id: string,
-  objectKey: string,
-  contentType: string,
-  now: string,
-  imageFileSize: number,
-) =>
+export const replaceCustomEmojiImage = statement<
+  [id: string, objectKey: string, contentType: string, now: string, imageFileSize: number]
+>((id, objectKey, contentType, now, imageFileSize) =>
   qb
     .update(t.customEmojis)
     .set({
-      objectKey: objectKey,
-      contentType: contentType,
-      updatedAt: now,
-      imageFileSize: imageFileSize,
+      objectKey: sql`${objectKey}`,
+      contentType: sql`${contentType}`,
+      updatedAt: sql`${now}`,
+      imageFileSize: sql`${imageFileSize}`,
     })
     .where(eq(t.customEmojis.id, id))
-    .returning({ id: t.customEmojis.id });
+    .returning({ id: t.customEmojis.id }),
+);
 
-export const setCustomEmojiDisabled = (id: string, disabled: number, now: string) =>
+export const setCustomEmojiDisabled = statement<[id: string, disabled: number, now: string]>(
+  (id, disabled, now) =>
+    qb
+      .update(t.customEmojis)
+      .set({ disabled: sql`${disabled}`, updatedAt: sql`${now}` })
+      .where(eq(t.customEmojis.id, id))
+      .returning({ id: t.customEmojis.id }),
+);
+
+export const updateCustomEmojiAttributes = statement<
+  [id: string, visibleInPicker: number, category: string | null, now: string]
+>((id, visibleInPicker, category, now) =>
   qb
     .update(t.customEmojis)
-    .set({ disabled: disabled, updatedAt: now })
+    .set({
+      visibleInPicker: sql`${visibleInPicker}`,
+      category: sql`${category}`,
+      updatedAt: sql`${now}`,
+    })
     .where(eq(t.customEmojis.id, id))
-    .returning({ id: t.customEmojis.id });
-
-export const updateCustomEmojiAttributes = (
-  id: string,
-  visibleInPicker: number,
-  category: string | null,
-  now: string,
-) =>
-  qb
-    .update(t.customEmojis)
-    .set({ visibleInPicker: visibleInPicker, category: category, updatedAt: now })
-    .where(eq(t.customEmojis.id, id))
-    .returning({ id: t.customEmojis.id });
+    .returning({ id: t.customEmojis.id }),
+);

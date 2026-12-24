@@ -1,29 +1,37 @@
-import { asc, eq, lte } from "drizzle-orm";
-import { inJsonList, qb } from "../builder";
+import { asc, eq, lte, sql } from "drizzle-orm";
+import { inJsonList, qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const findLinkCard = (url: string) =>
+export const findLinkCard = statement<[url: string]>((url) =>
   qb
     .select({ card_json: t.linkCards.cardJson, fetched_at: t.linkCards.fetchedAt })
     .from(t.linkCards)
-    .where(eq(t.linkCards.url, url));
+    .where(eq(t.linkCards.url, url)),
+);
 
-export const listLinkCards = (urlsJson: string) =>
+export const listLinkCards = statement<[urlsJson: string]>((urlsJson) =>
   qb
     .select({ url: t.linkCards.url, card_json: t.linkCards.cardJson })
     .from(t.linkCards)
-    .where(inJsonList(t.linkCards.url, urlsJson));
+    .where(inJsonList(t.linkCards.url, urlsJson)),
+);
 
-export const listStaleLinkCards = (before: string, limit: number) =>
+export const listStaleLinkCards = statement<[before: string, limit: number]>((before, limit) =>
   qb
     .select({ url: t.linkCards.url })
     .from(t.linkCards)
     .where(lte(t.linkCards.fetchedAt, before))
     .orderBy(asc(t.linkCards.fetchedAt))
-    .limit(limit);
+    .limit(limit),
+);
 
-export const upsertLinkCard = (url: string, cardJson: string, now: string) =>
-  qb
-    .insert(t.linkCards)
-    .values({ url: url, cardJson: cardJson, fetchedAt: now })
-    .onConflictDoUpdate({ target: t.linkCards.url, set: { cardJson: cardJson, fetchedAt: now } });
+export const upsertLinkCard = statement<[url: string, cardJson: string, now: string]>(
+  (url, cardJson, now) =>
+    qb
+      .insert(t.linkCards)
+      .values({ url: url, cardJson: cardJson, fetchedAt: now })
+      .onConflictDoUpdate({
+        target: t.linkCards.url,
+        set: { cardJson: sql`${cardJson}`, fetchedAt: sql`${now}` },
+      }),
+);

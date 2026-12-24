@@ -1,16 +1,13 @@
-import { and, eq, gt, lte } from "drizzle-orm";
-import { literal, qb } from "../builder";
+import { and, eq, gt, lte, sql } from "drizzle-orm";
+import { literal, qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const completeStatusIdempotency = (
-  accountId: string,
-  idempotencyKey: string,
-  kind: string,
-  statusId: string,
-) =>
+export const completeStatusIdempotency = statement<
+  [accountId: string, idempotencyKey: string, kind: string, statusId: string]
+>((accountId, idempotencyKey, kind, statusId) =>
   qb
     .update(t.statusIdempotency)
-    .set({ kind: kind, statusId: statusId })
+    .set({ kind: sql`${kind}`, statusId: sql`${statusId}` })
     .where(
       and(
         eq(t.statusIdempotency.accountId, accountId),
@@ -18,9 +15,12 @@ export const completeStatusIdempotency = (
         eq(t.statusIdempotency.kind, literal("Pending")),
       ),
     )
-    .returning({ idempotency_key: t.statusIdempotency.idempotencyKey });
+    .returning({ idempotency_key: t.statusIdempotency.idempotencyKey }),
+);
 
-export const findStatusIdempotency = (accountId: string, idempotencyKey: string, since: string) =>
+export const findStatusIdempotency = statement<
+  [accountId: string, idempotencyKey: string, since: string]
+>((accountId, idempotencyKey, since) =>
   qb
     .select({ kind: t.statusIdempotency.kind, status_id: t.statusIdempotency.statusId })
     .from(t.statusIdempotency)
@@ -31,27 +31,37 @@ export const findStatusIdempotency = (accountId: string, idempotencyKey: string,
         gt(t.statusIdempotency.createdAt, since),
       ),
     )
-    .limit(1);
+    .limit(1),
+);
 
-export const pruneStatusIdempotency = (accountId: string, before: string) =>
-  qb
-    .delete(t.statusIdempotency)
-    .where(
-      and(eq(t.statusIdempotency.accountId, accountId), lte(t.statusIdempotency.createdAt, before)),
-    );
-
-export const releaseStatusIdempotency = (accountId: string, idempotencyKey: string) =>
-  qb
-    .delete(t.statusIdempotency)
-    .where(
-      and(
-        eq(t.statusIdempotency.accountId, accountId),
-        eq(t.statusIdempotency.idempotencyKey, idempotencyKey),
+export const pruneStatusIdempotency = statement<[accountId: string, before: string]>(
+  (accountId, before) =>
+    qb
+      .delete(t.statusIdempotency)
+      .where(
+        and(
+          eq(t.statusIdempotency.accountId, accountId),
+          lte(t.statusIdempotency.createdAt, before),
+        ),
       ),
-    )
-    .returning({ idempotency_key: t.statusIdempotency.idempotencyKey });
+);
 
-export const reserveStatusIdempotency = (accountId: string, idempotencyKey: string, now: string) =>
+export const releaseStatusIdempotency = statement<[accountId: string, idempotencyKey: string]>(
+  (accountId, idempotencyKey) =>
+    qb
+      .delete(t.statusIdempotency)
+      .where(
+        and(
+          eq(t.statusIdempotency.accountId, accountId),
+          eq(t.statusIdempotency.idempotencyKey, idempotencyKey),
+        ),
+      )
+      .returning({ idempotency_key: t.statusIdempotency.idempotencyKey }),
+);
+
+export const reserveStatusIdempotency = statement<
+  [accountId: string, idempotencyKey: string, now: string]
+>((accountId, idempotencyKey, now) =>
   qb
     .insert(t.statusIdempotency)
     .values({
@@ -64,4 +74,5 @@ export const reserveStatusIdempotency = (accountId: string, idempotencyKey: stri
     .onConflictDoNothing({
       target: [t.statusIdempotency.accountId, t.statusIdempotency.idempotencyKey],
     })
-    .returning({ idempotency_key: t.statusIdempotency.idempotencyKey });
+    .returning({ idempotency_key: t.statusIdempotency.idempotencyKey }),
+);

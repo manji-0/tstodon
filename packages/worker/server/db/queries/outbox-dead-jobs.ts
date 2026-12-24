@@ -1,21 +1,18 @@
 import { and, asc, eq, lte, or, sql } from "drizzle-orm";
-import { inJsonList, qb } from "../builder";
+import { inJsonList, qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const deleteDeadOutboxJobs = (idsJson: string) =>
-  qb.delete(t.outboxDeadJobs).where(inJsonList(t.outboxDeadJobs.id, idsJson));
+export const deleteDeadOutboxJobs = statement<[idsJson: string]>((idsJson) =>
+  qb.delete(t.outboxDeadJobs).where(inJsonList(t.outboxDeadJobs.id, idsJson)),
+);
 
 /**
  * The stored dead jobs a requeue names (`select` is `All`, `JobKind` or
  * `Ids`), last seen at or before `seenBefore`, oldest first.
  */
-export const listDeadOutboxJobs = (
-  seenBefore: string,
-  select: string,
-  jobKind: string,
-  idsJson: string,
-  limit: number,
-) =>
+export const listDeadOutboxJobs = statement<
+  [seenBefore: string, select: string, jobKind: string, idsJson: string, limit: number]
+>((seenBefore, select, jobKind, idsJson, limit) =>
   qb
     .select({ id: t.outboxDeadJobs.id, body_json: t.outboxDeadJobs.bodyJson })
     .from(t.outboxDeadJobs)
@@ -30,20 +27,23 @@ export const listDeadOutboxJobs = (
       ),
     )
     .orderBy(asc(t.outboxDeadJobs.firstSeenAt), asc(t.outboxDeadJobs.id))
-    .limit(limit);
+    .limit(limit),
+);
 
 /**
  * A dead-lettered outbox job; the same body again counts on its row.
  */
-export const upsertDeadOutboxJob = (
-  id: string,
-  jobKind: string,
-  reason: string,
-  bodyJson: string,
-  attempts: number,
-  error: string,
-  seenAt: string,
-) =>
+export const upsertDeadOutboxJob = statement<
+  [
+    id: string,
+    jobKind: string,
+    reason: string,
+    bodyJson: string,
+    attempts: number,
+    error: string,
+    seenAt: string,
+  ]
+>((id, jobKind, reason, bodyJson, attempts, error, seenAt) =>
   qb
     .insert(t.outboxDeadJobs)
     .values({
@@ -66,4 +66,5 @@ export const upsertDeadOutboxJob = (
         error: sql`excluded.error`,
         lastSeenAt: sql`excluded.last_seen_at`,
       },
-    });
+    }),
+);

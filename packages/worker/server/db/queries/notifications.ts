@@ -1,16 +1,19 @@
 import { and, desc, eq, sql } from "drizzle-orm";
-import { inJsonList, qb } from "../builder";
+import { inJsonList, qb, statement } from "../builder";
 import * as t from "../schema";
 
 /**
  * At most `limit` notifications, as Mastodon counts `paginate_by_min_id(limit, ...)`.
  */
-export const countUnreadNotifications = (
-  accountId: string,
-  markerId: string,
-  now: string,
-  limit: number,
-) => sql`SELECT COUNT(*) AS count FROM (SELECT 1 FROM ${t.notifications} n
+export const countUnreadNotifications = statement<
+  [accountId: string, markerId: string, now: string, limit: number]
+>(
+  (
+    accountId,
+    markerId,
+    now,
+    limit,
+  ) => sql`SELECT COUNT(*) AS count FROM (SELECT 1 FROM ${t.notifications} n
 WHERE n.account_id = ${accountId}
   AND n.id > ${markerId}
   AND n.created_at > COALESCE(
@@ -42,13 +45,12 @@ WHERE n.account_id = ${accountId}
         AND (expires_at IS NULL OR expires_at > ${now})
   )
   LIMIT ${limit}
-)`;
+)`,
+);
 
-export const deleteRemoteNotifications = (
-  fromActorUri: string,
-  kindsJson: string,
-  statusId: string,
-) =>
+export const deleteRemoteNotifications = statement<
+  [fromActorUri: string, kindsJson: string, statusId: string]
+>((fromActorUri, kindsJson, statusId) =>
   qb
     .delete(t.notifications)
     .where(
@@ -58,9 +60,10 @@ export const deleteRemoteNotifications = (
         eq(t.notifications.statusId, statusId),
       ),
     )
-    .returning({ id: t.notifications.id });
+    .returning({ id: t.notifications.id }),
+);
 
-export const findNotificationById = (id: string, accountId: string) =>
+export const findNotificationById = statement<[id: string, accountId: string]>((id, accountId) =>
   qb
     .select({
       id: t.notifications.id,
@@ -84,7 +87,8 @@ export const findNotificationById = (id: string, accountId: string) =>
     })
     .from(t.notifications)
     .where(and(eq(t.notifications.id, id), eq(t.notifications.accountId, accountId)))
-    .limit(1);
+    .limit(1),
+);
 
 /**
  * The hour bucket of the account's latest group of a type prefix, and when
@@ -93,80 +97,117 @@ export const findNotificationById = (id: string, accountId: string) =>
  * grow, so the latest is the greatest key; bucket numbers keep six digits
  * until 2084, so string order is number order. Two index seeks.
  */
-export const findNotificationGroupBucket = (accountId: string, typePrefix: string) =>
-  qb
-    .select({
-      bucket:
-        sql`CAST(substr(${t.notifications.groupKey}, length(${typePrefix}) + 2) AS INTEGER)`.as(
-          "bucket",
-        ),
-      created_at: t.notifications.createdAt,
-    })
-    .from(t.notifications)
-    .where(
-      and(
-        eq(t.notifications.accountId, accountId),
-        sql`${t.notifications.groupKey} = (
+export const findNotificationGroupBucket = statement<[accountId: string, typePrefix: string]>(
+  (accountId, typePrefix) =>
+    qb
+      .select({
+        bucket:
+          sql`CAST(substr(${t.notifications.groupKey}, length(${typePrefix}) + 2) AS INTEGER)`.as(
+            "bucket",
+          ),
+        created_at: t.notifications.createdAt,
+      })
+      .from(t.notifications)
+      .where(
+        and(
+          eq(t.notifications.accountId, accountId),
+          sql`${t.notifications.groupKey} = (
     SELECT MAX(g.group_key) FROM notifications g
     WHERE g.account_id = ${accountId} AND g.group_key > ${typePrefix} || '-' AND g.group_key < ${typePrefix} || '.'
   )`,
-      ),
-    )
-    .orderBy(desc(t.notifications.id))
-    .limit(1);
+        ),
+      )
+      .orderBy(desc(t.notifications.id))
+      .limit(1),
+);
 
-export const findNotificationOwned = (accountId: string, notificationId: string) =>
-  qb
-    .select({ present: sql`1`.as("present") })
-    .from(t.notifications)
-    .where(and(eq(t.notifications.id, notificationId), eq(t.notifications.accountId, accountId)))
-    .limit(1);
+export const findNotificationOwned = statement<[accountId: string, notificationId: string]>(
+  (accountId, notificationId) =>
+    qb
+      .select({ present: sql`1`.as("present") })
+      .from(t.notifications)
+      .where(and(eq(t.notifications.id, notificationId), eq(t.notifications.accountId, accountId)))
+      .limit(1),
+);
 
-export const insertNotification = (
-  id: string,
-  accountId: string,
-  fromAccountId: string,
-  fromActorUri: string | null,
-  kind: string,
-  statusId: string | null,
-  createdAt: string,
-  targetAccountId: string | null,
-  reportId: string | null,
-  severanceEventId: string | null,
-  groupKey: string | null,
-  collectionId: string | null,
-  collectionItemId: string | null,
-  remoteCollectionId: string | null,
-) =>
-  qb.insert(t.notifications).values({
-    id: id,
-    accountId: accountId,
-    fromAccountId: fromAccountId,
-    fromActorUri: fromActorUri,
-    kind: kind,
-    statusId: statusId,
-    createdAt: createdAt,
-    targetAccountId: targetAccountId,
-    reportId: reportId,
-    severanceEventId: severanceEventId,
-    groupKey: groupKey,
-    collectionId: collectionId,
-    collectionItemId: collectionItemId,
-    remoteCollectionId: remoteCollectionId,
-  });
+export const insertNotification = statement<
+  [
+    id: string,
+    accountId: string,
+    fromAccountId: string,
+    fromActorUri: string | null,
+    kind: string,
+    statusId: string | null,
+    createdAt: string,
+    targetAccountId: string | null,
+    reportId: string | null,
+    severanceEventId: string | null,
+    groupKey: string | null,
+    collectionId: string | null,
+    collectionItemId: string | null,
+    remoteCollectionId: string | null,
+  ]
+>(
+  (
+    id,
+    accountId,
+    fromAccountId,
+    fromActorUri,
+    kind,
+    statusId,
+    createdAt,
+    targetAccountId,
+    reportId,
+    severanceEventId,
+    groupKey,
+    collectionId,
+    collectionItemId,
+    remoteCollectionId,
+  ) =>
+    qb.insert(t.notifications).values({
+      id: id,
+      accountId: accountId,
+      fromAccountId: fromAccountId,
+      fromActorUri: fromActorUri,
+      kind: kind,
+      statusId: statusId,
+      createdAt: createdAt,
+      targetAccountId: targetAccountId,
+      reportId: reportId,
+      severanceEventId: severanceEventId,
+      groupKey: groupKey,
+      collectionId: collectionId,
+      collectionItemId: collectionItemId,
+      remoteCollectionId: remoteCollectionId,
+    }),
+);
 
-export const listNotifications = (
-  accountId: string,
-  now: string,
-  limit: number,
-  typesJson: string,
-  excludeTypesJson: string,
-  fromAccountId: string,
-  sinceId: string,
-  maxId: string,
-  includeFiltered: number,
-  groupKey: string,
-) => sql`SELECT n.id, n.account_id, n.from_account_id, n.kind, n.status_id, n.target_account_id, n.report_id, n.severance_event_id, COALESCE(n.collection_id, n.remote_collection_id) AS collection_id, n.collection_item_id, n.created_at, n.group_key,
+export const listNotifications = statement<
+  [
+    accountId: string,
+    now: string,
+    limit: number,
+    typesJson: string,
+    excludeTypesJson: string,
+    fromAccountId: string,
+    sinceId: string,
+    maxId: string,
+    includeFiltered: number,
+    groupKey: string,
+  ]
+>(
+  (
+    accountId,
+    now,
+    limit,
+    typesJson,
+    excludeTypesJson,
+    fromAccountId,
+    sinceId,
+    maxId,
+    includeFiltered,
+    groupKey,
+  ) => sql`SELECT n.id, n.account_id, n.from_account_id, n.kind, n.status_id, n.target_account_id, n.report_id, n.severance_event_id, COALESCE(n.collection_id, n.remote_collection_id) AS collection_id, n.collection_item_id, n.created_at, n.group_key,
   n.id IN (SELECT notification_id FROM ${t.notificationRequests} WHERE account_id = ${accountId}) AS held
 FROM ${t.notifications} n
 WHERE n.account_id = ${accountId}
@@ -210,20 +251,35 @@ WHERE n.account_id = ${accountId}
         AND (expires_at IS NULL OR expires_at > ${now})
   )
 ORDER BY n.id DESC
-LIMIT ${limit}`;
+LIMIT ${limit}`,
+);
 
-export const listNotificationsAscending = (
-  accountId: string,
-  now: string,
-  limit: number,
-  typesJson: string,
-  excludeTypesJson: string,
-  fromAccountId: string,
-  minId: string,
-  includeFiltered: number,
-  groupKey: string,
-  maxId: string,
-) => sql`SELECT n.id, n.account_id, n.from_account_id, n.kind, n.status_id, n.target_account_id, n.report_id, n.severance_event_id, COALESCE(n.collection_id, n.remote_collection_id) AS collection_id, n.collection_item_id, n.created_at, n.group_key,
+export const listNotificationsAscending = statement<
+  [
+    accountId: string,
+    now: string,
+    limit: number,
+    typesJson: string,
+    excludeTypesJson: string,
+    fromAccountId: string,
+    minId: string,
+    includeFiltered: number,
+    groupKey: string,
+    maxId: string,
+  ]
+>(
+  (
+    accountId,
+    now,
+    limit,
+    typesJson,
+    excludeTypesJson,
+    fromAccountId,
+    minId,
+    includeFiltered,
+    groupKey,
+    maxId,
+  ) => sql`SELECT n.id, n.account_id, n.from_account_id, n.kind, n.status_id, n.target_account_id, n.report_id, n.severance_event_id, COALESCE(n.collection_id, n.remote_collection_id) AS collection_id, n.collection_item_id, n.created_at, n.group_key,
   n.id IN (SELECT notification_id FROM ${t.notificationRequests} WHERE account_id = ${accountId}) AS held
 FROM ${t.notifications} n
 WHERE n.account_id = ${accountId}
@@ -266,7 +322,8 @@ WHERE n.account_id = ${accountId}
         AND (expires_at IS NULL OR expires_at > ${now})
   )
 ORDER BY n.id ASC
-LIMIT ${limit}`;
+LIMIT ${limit}`,
+);
 
 /**
  * The representative of each of the first `limit` groups above `min_id` (and
@@ -276,19 +333,34 @@ LIMIT ${limit}`;
  * so a long run of one group costs one statement, not one request per row.
  * The key is `NotificationGroup.key`'s: the stored one for a grouped type.
  */
-export const pageNotificationGroupsNewer = (
-  accountId: string,
-  now: string,
-  limit: number,
-  typesJson: string,
-  excludeTypesJson: string,
-  fromAccountId: string,
-  includeFiltered: number,
-  groupedTypesJson: string,
-  allowHostsJson: string,
-  maxId: string,
-  minId: string,
-) => sql`WITH RECURSIVE
+export const pageNotificationGroupsNewer = statement<
+  [
+    accountId: string,
+    now: string,
+    limit: number,
+    typesJson: string,
+    excludeTypesJson: string,
+    fromAccountId: string,
+    includeFiltered: number,
+    groupedTypesJson: string,
+    allowHostsJson: string,
+    maxId: string,
+    minId: string,
+  ]
+>(
+  (
+    accountId,
+    now,
+    limit,
+    typesJson,
+    excludeTypesJson,
+    fromAccountId,
+    includeFiltered,
+    groupedTypesJson,
+    allowHostsJson,
+    maxId,
+    minId,
+  ) => sql`WITH RECURSIVE
 candidates(id, group_key) AS NOT MATERIALIZED (
   SELECT n.id,
     CASE
@@ -375,7 +447,8 @@ walk(entry, met, depth) AS (
 SELECT substr(entry, 1, instr(entry, ' ') - 1) AS id, substr(entry, instr(entry, ' ') + 1) AS group_key
 FROM walk
 WHERE entry IS NOT NULL
-ORDER BY id DESC`;
+ORDER BY id DESC`,
+);
 
 /**
  * The representative of each of the first `limit` groups below `max_id` (and
@@ -385,19 +458,34 @@ ORDER BY id DESC`;
  * so a long run of one group costs one statement, not one request per row.
  * The key is `NotificationGroup.key`'s: the stored one for a grouped type.
  */
-export const pageNotificationGroupsOlder = (
-  accountId: string,
-  now: string,
-  limit: number,
-  typesJson: string,
-  excludeTypesJson: string,
-  fromAccountId: string,
-  includeFiltered: number,
-  groupedTypesJson: string,
-  allowHostsJson: string,
-  maxId: string,
-  sinceId: string,
-) => sql`WITH RECURSIVE
+export const pageNotificationGroupsOlder = statement<
+  [
+    accountId: string,
+    now: string,
+    limit: number,
+    typesJson: string,
+    excludeTypesJson: string,
+    fromAccountId: string,
+    includeFiltered: number,
+    groupedTypesJson: string,
+    allowHostsJson: string,
+    maxId: string,
+    sinceId: string,
+  ]
+>(
+  (
+    accountId,
+    now,
+    limit,
+    typesJson,
+    excludeTypesJson,
+    fromAccountId,
+    includeFiltered,
+    groupedTypesJson,
+    allowHostsJson,
+    maxId,
+    sinceId,
+  ) => sql`WITH RECURSIVE
 candidates(id, group_key) AS NOT MATERIALIZED (
   SELECT n.id,
     CASE
@@ -484,10 +572,12 @@ walk(entry, met, depth) AS (
 SELECT substr(entry, 1, instr(entry, ' ') - 1) AS id, substr(entry, instr(entry, ' ') + 1) AS group_key
 FROM walk
 WHERE entry IS NOT NULL
-ORDER BY id DESC`;
+ORDER BY id DESC`,
+);
 
-export const purgeRemoteActorNotifications = (actorUri: string) =>
-  qb.delete(t.notifications).where(eq(t.notifications.fromActorUri, actorUri));
+export const purgeRemoteActorNotifications = statement<[actorUri: string]>((actorUri) =>
+  qb.delete(t.notifications).where(eq(t.notifications.fromActorUri, actorUri)),
+);
 
 /**
  * Each group of `groupsJson` (`[{"key", "id"}]` for an ungrouped key,
@@ -498,16 +588,28 @@ export const purgeRemoteActorNotifications = (actorUri: string) =>
  * id or by stored key through indexes and read once. A group with no visible
  * member has no row.
  */
-export const summarizeNotificationGroups = (
-  accountId: string,
-  now: string,
-  groupsJson: string,
-  allowHostsJson: string,
-  upperId: string,
-  upperInclusive: number,
-  lowerId: string,
-  lowerInclusive: number,
-) => sql`WITH
+export const summarizeNotificationGroups = statement<
+  [
+    accountId: string,
+    now: string,
+    groupsJson: string,
+    allowHostsJson: string,
+    upperId: string,
+    upperInclusive: number,
+    lowerId: string,
+    lowerInclusive: number,
+  ]
+>(
+  (
+    accountId,
+    now,
+    groupsJson,
+    allowHostsJson,
+    upperId,
+    upperInclusive,
+    lowerId,
+    lowerInclusive,
+  ) => sql`WITH
 groups AS (
   SELECT json_extract(value, '$.key') AS group_key,
     json_extract(value, '$.id') AS notification_id
@@ -593,4 +695,5 @@ SELECT c.group_key, n.id, n.kind, n.from_account_id, n.status_id, n.report_id,
   (SELECT from_account_id FROM senders s WHERE s.group_key = c.group_key AND s.position = 2) AS sample_2,
   (SELECT from_account_id FROM senders s WHERE s.group_key = c.group_key AND s.position = 3) AS sample_3
 FROM counted c
-CROSS JOIN ${t.notifications} n ON n.id = c.newest_id`;
+CROSS JOIN ${t.notifications} n ON n.id = c.newest_id`,
+);

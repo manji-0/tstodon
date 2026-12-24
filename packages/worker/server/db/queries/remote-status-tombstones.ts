@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { statement } from "../builder";
 import * as t from "../schema";
 
 /**
@@ -9,9 +10,9 @@ import * as t from "../schema";
  * handled at the same time either finds the status to remove or buries it
  * before it is stored.
  */
-export const refuseBuriedRemoteStatus = (
-  objectUri: string,
-) => sql`INSERT INTO ${t.remoteStatusTombstones} (object_uri, actor_uri, created_at)
+export const refuseBuriedRemoteStatus = statement<[objectUri: string]>(
+  (objectUri) => sql`INSERT INTO ${t.remoteStatusTombstones} (object_uri, actor_uri, created_at)
 SELECT object_uri, NULL, created_at
 FROM ${t.remoteStatusTombstones}
-WHERE object_uri = ${objectUri}`;
+WHERE object_uri = ${objectUri}`,
+);

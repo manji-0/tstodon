@@ -1,8 +1,10 @@
 import { and, eq, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const getMarkersByTimelines = (accountId: string, timelineA: string, timelineB: string) =>
+export const getMarkersByTimelines = statement<
+  [accountId: string, timelineA: string, timelineB: string]
+>((accountId, timelineA, timelineB) =>
   qb
     .select({
       account_id: t.markers.accountId,
@@ -17,14 +19,12 @@ export const getMarkersByTimelines = (accountId: string, timelineA: string, time
         eq(t.markers.accountId, accountId),
         sql`${t.markers.timeline} IN (${timelineA}, ${timelineB})`,
       ),
-    );
+    ),
+);
 
-export const upsertMarker = (
-  accountId: string,
-  timeline: string,
-  lastReadId: string,
-  updatedAt: string,
-) =>
+export const upsertMarker = statement<
+  [accountId: string, timeline: string, lastReadId: string, updatedAt: string]
+>((accountId, timeline, lastReadId, updatedAt) =>
   qb
     .insert(t.markers)
     .values({
@@ -41,4 +41,5 @@ export const upsertMarker = (
         version: sql`${t.markers.version} + 1`,
         updatedAt: sql`excluded.updated_at`,
       },
-    });
+    }),
+);

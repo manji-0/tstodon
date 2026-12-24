@@ -1,12 +1,12 @@
 import { and, asc, eq, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
 /**
  * One statement, so two concurrent removals cannot each see the other's
  * passkey and together leave the user with none.
  */
-export const deleteAuthPasskeyKeepingOne = (id: string, userId: string) =>
+export const deleteAuthPasskeyKeepingOne = statement<[id: string, userId: string]>((id, userId) =>
   qb
     .delete(t.passkey)
     .where(
@@ -15,9 +15,10 @@ export const deleteAuthPasskeyKeepingOne = (id: string, userId: string) =>
         eq(t.passkey.userId, userId),
         sql`(SELECT COUNT(*) FROM passkey WHERE userId = ${userId}) > 1`,
       ),
-    );
+    ),
+);
 
-export const listAuthPasskeys = (userId: string) =>
+export const listAuthPasskeys = statement<[userId: string]>((userId) =>
   qb
     .select({
       id: t.passkey.id,
@@ -28,10 +29,13 @@ export const listAuthPasskeys = (userId: string) =>
     })
     .from(t.passkey)
     .where(eq(t.passkey.userId, userId))
-    .orderBy(asc(t.passkey.createdAt), asc(t.passkey.id));
+    .orderBy(asc(t.passkey.createdAt), asc(t.passkey.id)),
+);
 
-export const renameAuthPasskey = (id: string, userId: string, name: string) =>
-  qb
-    .update(t.passkey)
-    .set({ name: name })
-    .where(and(eq(t.passkey.id, id), eq(t.passkey.userId, userId)));
+export const renameAuthPasskey = statement<[id: string, userId: string, name: string]>(
+  (id, userId, name) =>
+    qb
+      .update(t.passkey)
+      .set({ name: sql`${name}` })
+      .where(and(eq(t.passkey.id, id), eq(t.passkey.userId, userId))),
+);

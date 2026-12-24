@@ -1,15 +1,13 @@
 import { and, asc, eq, gt, sql } from "drizzle-orm";
-import { inJsonList, literal, qb } from "../builder";
+import { inJsonList, literal, qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const authorizeFollowRequest = (
-  targetAccountId: string,
-  followerAccountId: string,
-  acceptedAt: string,
-) =>
+export const authorizeFollowRequest = statement<
+  [targetAccountId: string, followerAccountId: string, acceptedAt: string]
+>((targetAccountId, followerAccountId, acceptedAt) =>
   qb
     .update(t.follows)
-    .set({ kind: "Accepted", createdAt: acceptedAt })
+    .set({ kind: "Accepted", createdAt: sql`${acceptedAt}` })
     .where(
       and(
         eq(t.follows.targetAccountId, targetAccountId),
@@ -17,29 +15,36 @@ export const authorizeFollowRequest = (
         eq(t.follows.kind, literal("Pending")),
       ),
     )
-    .returning({ follower_account_id: t.follows.followerAccountId });
+    .returning({ follower_account_id: t.follows.followerAccountId }),
+);
 
-export const deleteFollow = (followerId: string, targetId: string) =>
-  qb
-    .delete(t.follows)
-    .where(
-      and(eq(t.follows.followerAccountId, followerId), eq(t.follows.targetAccountId, targetId)),
-    );
+export const deleteFollow = statement<[followerId: string, targetId: string]>(
+  (followerId, targetId) =>
+    qb
+      .delete(t.follows)
+      .where(
+        and(eq(t.follows.followerAccountId, followerId), eq(t.follows.targetAccountId, targetId)),
+      ),
+);
 
-export const findFollowKind = (followerId: string, targetId: string) =>
-  qb
-    .select({
-      kind: t.follows.kind,
-      reblogs: t.follows.reblogs,
-      notify: t.follows.notify,
-      languages_json: t.follows.languagesJson,
-    })
-    .from(t.follows)
-    .where(
-      and(eq(t.follows.followerAccountId, followerId), eq(t.follows.targetAccountId, targetId)),
-    );
+export const findFollowKind = statement<[followerId: string, targetId: string]>(
+  (followerId, targetId) =>
+    qb
+      .select({
+        kind: t.follows.kind,
+        reblogs: t.follows.reblogs,
+        notify: t.follows.notify,
+        languages_json: t.follows.languagesJson,
+      })
+      .from(t.follows)
+      .where(
+        and(eq(t.follows.followerAccountId, followerId), eq(t.follows.targetAccountId, targetId)),
+      ),
+);
 
-export const findFollowKindsFromFollowersJson = (followerIdsJson: string, targetId: string) =>
+export const findFollowKindsFromFollowersJson = statement<
+  [followerIdsJson: string, targetId: string]
+>((followerIdsJson, targetId) =>
   qb
     .select({ follower_account_id: t.follows.followerAccountId, kind: t.follows.kind })
     .from(t.follows)
@@ -48,44 +53,54 @@ export const findFollowKindsFromFollowersJson = (followerIdsJson: string, target
         inJsonList(t.follows.followerAccountId, followerIdsJson),
         eq(t.follows.targetAccountId, targetId),
       ),
-    );
+    ),
+);
 
-export const findFollowKindsToTargetsJson = (followerId: string, targetIdsJson: string) =>
-  qb
-    .select({
-      target_account_id: t.follows.targetAccountId,
-      kind: t.follows.kind,
-      reblogs: t.follows.reblogs,
-      notify: t.follows.notify,
-      languages_json: t.follows.languagesJson,
-    })
-    .from(t.follows)
-    .where(
-      and(
-        eq(t.follows.followerAccountId, followerId),
-        inJsonList(t.follows.targetAccountId, targetIdsJson),
+export const findFollowKindsToTargetsJson = statement<[followerId: string, targetIdsJson: string]>(
+  (followerId, targetIdsJson) =>
+    qb
+      .select({
+        target_account_id: t.follows.targetAccountId,
+        kind: t.follows.kind,
+        reblogs: t.follows.reblogs,
+        notify: t.follows.notify,
+        languages_json: t.follows.languagesJson,
+      })
+      .from(t.follows)
+      .where(
+        and(
+          eq(t.follows.followerAccountId, followerId),
+          inJsonList(t.follows.targetAccountId, targetIdsJson),
+        ),
       ),
-    );
+);
 
-export const insertFollowOrIgnore = (
-  id: string,
-  followerId: string,
-  targetId: string,
-  kind: string,
-  createdAt: string,
-) => sql`INSERT OR IGNORE INTO ${t.follows} (id, follower_account_id, target_account_id, kind, created_at)
+export const insertFollowOrIgnore = statement<
+  [id: string, followerId: string, targetId: string, kind: string, createdAt: string]
+>(
+  (
+    id,
+    followerId,
+    targetId,
+    kind,
+    createdAt,
+  ) => sql`INSERT OR IGNORE INTO ${t.follows} (id, follower_account_id, target_account_id, kind, created_at)
 VALUES (${id}, ${followerId}, ${targetId}, ${kind}, ${createdAt})
-RETURNING id`;
+RETURNING id`,
+);
 
-export const listAcceptedFollowerIds = (targetAccountId: string) =>
+export const listAcceptedFollowerIds = statement<[targetAccountId: string]>((targetAccountId) =>
   qb
     .select({ follower_account_id: t.follows.followerAccountId })
     .from(t.follows)
     .where(
       and(eq(t.follows.targetAccountId, targetAccountId), eq(t.follows.kind, literal("Accepted"))),
-    );
+    ),
+);
 
-export const listAcceptedFollowsPage = (targetAccountId: string, afterId: string, limit: number) =>
+export const listAcceptedFollowsPage = statement<
+  [targetAccountId: string, afterId: string, limit: number]
+>((targetAccountId, afterId, limit) =>
   qb
     .select({
       id: t.follows.id,
@@ -103,17 +118,17 @@ export const listAcceptedFollowsPage = (targetAccountId: string, afterId: string
       ),
     )
     .orderBy(asc(t.follows.id))
-    .limit(limit);
+    .limit(limit),
+);
 
 /**
  * For each target, the first $3 accounts by username that the viewer follows
  * and that follow the target.
  */
-export const listFamiliarFollowerIdsJson = (
-  viewerId: string,
-  targetIdsJson: string,
-  limit: number,
-) => sql`SELECT target_id, id FROM (
+export const listFamiliarFollowerIdsJson = statement<
+  [viewerId: string, targetIdsJson: string, limit: number]
+>(
+  (viewerId, targetIdsJson, limit) => sql`SELECT target_id, id FROM (
   SELECT familiar_follows.target_account_id AS target_id, a.id AS id,
          ROW_NUMBER() OVER (
            PARTITION BY familiar_follows.target_account_id ORDER BY a.username ASC
@@ -129,27 +144,31 @@ export const listFamiliarFollowerIdsJson = (
     AND familiar_follows.kind = 'Accepted'
 )
 WHERE position <= ${limit}
-ORDER BY target_id, position`;
+ORDER BY target_id, position`,
+);
 
-export const listFollowedAccountIds = (followerId: string, targetIdsJson: string) =>
-  qb
-    .select({ target_account_id: t.follows.targetAccountId })
-    .from(t.follows)
-    .where(
-      and(
-        eq(t.follows.followerAccountId, followerId),
-        eq(t.follows.kind, literal("Accepted")),
-        inJsonList(t.follows.targetAccountId, targetIdsJson),
+export const listFollowedAccountIds = statement<[followerId: string, targetIdsJson: string]>(
+  (followerId, targetIdsJson) =>
+    qb
+      .select({ target_account_id: t.follows.targetAccountId })
+      .from(t.follows)
+      .where(
+        and(
+          eq(t.follows.followerAccountId, followerId),
+          eq(t.follows.kind, literal("Accepted")),
+          inJsonList(t.follows.targetAccountId, targetIdsJson),
+        ),
       ),
-    );
+);
 
-export const listFollowingAccountIds = (accountId: string) =>
+export const listFollowingAccountIds = statement<[accountId: string]>((accountId) =>
   qb
     .select({ target_account_id: t.follows.targetAccountId })
     .from(t.follows)
     .where(
       and(eq(t.follows.followerAccountId, accountId), eq(t.follows.kind, literal("Accepted"))),
-    );
+    ),
+);
 
 /**
  * Only followers with a `user` or `list` stream open: a hub drops an event
@@ -159,14 +178,17 @@ export const listFollowingAccountIds = (accountId: string) =>
  * after `$6` are told, as `FeedManager#push_to_home` and `#push_to_list`
  * push only to a user who signed in recently (`User.signed_in_recently`).
  */
-export const listHomeFanOutAccounts = (
-  accountId: string,
-  actorUri: string,
-  afterAccountId: string,
-  limit: number,
-  entryId: string,
-  activeSince: string,
-) => sql`SELECT account_id FROM (
+export const listHomeFanOutAccounts = statement<
+  [
+    accountId: string,
+    actorUri: string,
+    afterAccountId: string,
+    limit: number,
+    entryId: string,
+    activeSince: string,
+  ]
+>(
+  (accountId, actorUri, afterAccountId, limit, entryId, activeSince) => sql`SELECT account_id FROM (
   SELECT follower_account_id AS account_id FROM ${t.follows}
   WHERE target_account_id = ${accountId} AND kind = 'Accepted' AND follower_account_id > ${afterAccountId}
   UNION
@@ -187,7 +209,8 @@ WHERE EXISTS (
 AND EXISTS (
   SELECT 1 FROM ${t.accounts} a WHERE a.id = account_id AND a.current_sign_in_at >= ${activeSince}
 )
-ORDER BY account_id LIMIT ${limit}`;
+ORDER BY account_id LIMIT ${limit}`,
+);
 
 /**
  * A follower who mutes the account, notifications on or not, is left out:
@@ -202,14 +225,24 @@ ORDER BY account_id LIMIT ${limit}`;
  * the follower, whose own are few, not by the target, which every account
  * that blocks or mutes it shares (D1 keeps no `sqlite_stat1`).
  */
-export const listNotifyingFollowers = (
-  accountId: string,
-  now: string,
-  statusId: string,
-  activeSince: string,
-  afterFollowId: string,
-  limit: number,
-) => sql`SELECT f.id, f.follower_account_id, f.languages_json FROM ${t.follows} f
+export const listNotifyingFollowers = statement<
+  [
+    accountId: string,
+    now: string,
+    statusId: string,
+    activeSince: string,
+    afterFollowId: string,
+    limit: number,
+  ]
+>(
+  (
+    accountId,
+    now,
+    statusId,
+    activeSince,
+    afterFollowId,
+    limit,
+  ) => sql`SELECT f.id, f.follower_account_id, f.languages_json FROM ${t.follows} f
 WHERE f.target_account_id = ${accountId} AND f.id > ${afterFollowId} AND f.follower_account_id != ${accountId} AND f.kind = 'Accepted' AND f.notify != 0
   AND EXISTS (
     SELECT 1 FROM ${t.accounts} a
@@ -251,7 +284,8 @@ WHERE f.target_account_id = ${accountId} AND f.id > ${afterFollowId} AND f.follo
       )
   )
 ORDER BY f.id
-LIMIT ${limit}`;
+LIMIT ${limit}`,
+);
 
 /**
  * `listNotifyingFollowers` for the followers among `$5` only: a direct
@@ -262,13 +296,16 @@ LIMIT ${limit}`;
  * columns is explained there. Here it also keeps the follows sought by
  * follower (`$5`), not by the account every one of them follows.
  */
-export const listNotifyingFollowersAmong = (
-  accountId: string,
-  now: string,
-  statusId: string,
-  activeSince: string,
-  followerIdsJson: string,
-) => sql`SELECT f.follower_account_id, f.languages_json FROM ${t.follows} f
+export const listNotifyingFollowersAmong = statement<
+  [accountId: string, now: string, statusId: string, activeSince: string, followerIdsJson: string]
+>(
+  (
+    accountId,
+    now,
+    statusId,
+    activeSince,
+    followerIdsJson,
+  ) => sql`SELECT f.follower_account_id, f.languages_json FROM ${t.follows} f
 WHERE f.follower_account_id IN (SELECT value FROM json_each(${followerIdsJson}))
   AND +f.target_account_id = ${accountId} AND f.follower_account_id != ${accountId} AND f.kind = 'Accepted' AND f.notify != 0
   AND EXISTS (
@@ -309,12 +346,11 @@ WHERE f.follower_account_id IN (SELECT value FROM json_each(${followerIdsJson}))
             AND (m.expires_at IS NULL OR m.expires_at > ${now})
         )
       )
-  )`;
+  )`,
+);
 
-export const listSuggestionExclusionIds = (
-  viewerId: string,
-  now: string,
-) => sql`SELECT target_account_id AS id FROM ${t.follows}
+export const listSuggestionExclusionIds = statement<[viewerId: string, now: string]>(
+  (viewerId, now) => sql`SELECT target_account_id AS id FROM ${t.follows}
   WHERE follower_account_id = ${viewerId} AND target_account_id IS NOT NULL
 UNION
 SELECT target_account_id FROM ${t.blocks}
@@ -325,7 +361,8 @@ SELECT target_account_id FROM ${t.mutes}
     AND (expires_at IS NULL OR expires_at > ${now})
 UNION
 SELECT target_account_id FROM ${t.suggestionDismissals}
-  WHERE account_id = ${viewerId}`;
+  WHERE account_id = ${viewerId}`,
+);
 
 /**
  * What grants the viewer a restricted status, in one statement however many there are:
@@ -339,14 +376,24 @@ SELECT target_account_id FROM ${t.suggestionDismissals}
  * CROSS JOIN keeps the walk driven from the chain's ids by primary key; the visibility and
  * reply indexes otherwise tempt the planner into scanning every status.
  */
-export const listViewerStatusAccessJson = (
-  viewerId: string,
-  followedAuthorIdsJson: string,
-  followedActorUrisJson: string,
-  mentionedStatusIdsJson: string,
-  directStatusIdsJson: string,
-  mentionedRemoteStatusIdsJson: string,
-) => sql`WITH RECURSIVE direct_chain(id) AS (
+export const listViewerStatusAccessJson = statement<
+  [
+    viewerId: string,
+    followedAuthorIdsJson: string,
+    followedActorUrisJson: string,
+    mentionedStatusIdsJson: string,
+    directStatusIdsJson: string,
+    mentionedRemoteStatusIdsJson: string,
+  ]
+>(
+  (
+    viewerId,
+    followedAuthorIdsJson,
+    followedActorUrisJson,
+    mentionedStatusIdsJson,
+    directStatusIdsJson,
+    mentionedRemoteStatusIdsJson,
+  ) => sql`WITH RECURSIVE direct_chain(id) AS (
   SELECT value FROM json_each(${directStatusIdsJson})
   UNION
   SELECT parent.id
@@ -383,30 +430,30 @@ LEFT JOIN ${t.statuses} AS parent ON parent.id = node.in_reply_to_id
 UNION ALL
 SELECT 'RemoteStatus' AS grant_kind, status_id AS grant_key, NULL AS parent_id
 FROM ${t.remoteStatusMentions}
-WHERE account_id = ${viewerId} AND status_id IN (SELECT value FROM json_each(${mentionedRemoteStatusIdsJson}))`;
+WHERE account_id = ${viewerId} AND status_id IN (SELECT value FROM json_each(${mentionedRemoteStatusIdsJson}))`,
+);
 
-export const rejectFollowRequest = (targetAccountId: string, followerAccountId: string) =>
-  qb
-    .delete(t.follows)
-    .where(
-      and(
-        eq(t.follows.targetAccountId, targetAccountId),
-        eq(t.follows.followerAccountId, followerAccountId),
-        eq(t.follows.kind, literal("Pending")),
-      ),
-    )
-    .returning({ follower_account_id: t.follows.followerAccountId });
+export const rejectFollowRequest = statement<[targetAccountId: string, followerAccountId: string]>(
+  (targetAccountId, followerAccountId) =>
+    qb
+      .delete(t.follows)
+      .where(
+        and(
+          eq(t.follows.targetAccountId, targetAccountId),
+          eq(t.follows.followerAccountId, followerAccountId),
+          eq(t.follows.kind, literal("Pending")),
+        ),
+      )
+      .returning({ follower_account_id: t.follows.followerAccountId }),
+);
 
-export const upsertFollowOptions = (
-  followerId: string,
-  targetId: string,
-  reblogs: number,
-  notify: number,
-  languagesJson: string,
-) =>
+export const upsertFollowOptions = statement<
+  [followerId: string, targetId: string, reblogs: number, notify: number, languagesJson: string]
+>((followerId, targetId, reblogs, notify, languagesJson) =>
   qb
     .update(t.follows)
-    .set({ reblogs: reblogs, notify: notify, languagesJson: languagesJson })
+    .set({ reblogs: sql`${reblogs}`, notify: sql`${notify}`, languagesJson: sql`${languagesJson}` })
     .where(
       and(eq(t.follows.followerAccountId, followerId), eq(t.follows.targetAccountId, targetId)),
-    );
+    ),
+);

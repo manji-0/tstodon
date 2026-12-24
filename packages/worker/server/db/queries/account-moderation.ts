@@ -1,28 +1,31 @@
 import { eq, sql } from "drizzle-orm";
-import { inJsonList, qb } from "../builder";
+import { inJsonList, qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const deleteAccountModeration = (accountId: string) =>
+export const deleteAccountModeration = statement<[accountId: string]>((accountId) =>
   qb
     .delete(t.accountModeration)
     .where(eq(t.accountModeration.accountId, accountId))
-    .returning({ account_id: t.accountModeration.accountId });
+    .returning({ account_id: t.accountModeration.accountId }),
+);
 
-export const findAccountModeration = (accountId: string) =>
+export const findAccountModeration = statement<[accountId: string]>((accountId) =>
   qb
     .select({ moderation: t.accountModeration.moderation })
     .from(t.accountModeration)
     .where(eq(t.accountModeration.accountId, accountId))
-    .limit(1);
+    .limit(1),
+);
 
-export const listAccountModerations = (idsJson: string) =>
+export const listAccountModerations = statement<[idsJson: string]>((idsJson) =>
   qb
     .select({
       account_id: t.accountModeration.accountId,
       moderation: t.accountModeration.moderation,
     })
     .from(t.accountModeration)
-    .where(inJsonList(t.accountModeration.accountId, idsJson));
+    .where(inJsonList(t.accountModeration.accountId, idsJson)),
+);
 
 /**
  * Mastodon's `StatusFilter#silenced_account?`: the authors among the local accounts of $2 and
@@ -36,11 +39,14 @@ export const listAccountModerations = (idsJson: string) =>
  * (`remote_actor_domain_lifts`).
  * Suspension is not checked here: a suspended author's status is not rendered at all.
  */
-export const listUnfollowedSilencedAuthorsJson = (
-  viewerId: string,
-  accountIdsJson: string,
-  actorUrisJson: string,
-) => sql`SELECT m.account_id AS author FROM ${t.accountModeration} AS m
+export const listUnfollowedSilencedAuthorsJson = statement<
+  [viewerId: string, accountIdsJson: string, actorUrisJson: string]
+>(
+  (
+    viewerId,
+    accountIdsJson,
+    actorUrisJson,
+  ) => sql`SELECT m.account_id AS author FROM ${t.accountModeration} AS m
 WHERE m.account_id IN (SELECT value FROM json_each(${accountIdsJson}))
   AND m.moderation = 'Silenced'
   AND m.account_id <> ${viewerId}
@@ -90,13 +96,17 @@ WHERE r.actor_uri IN (SELECT value FROM json_each(${actorUrisJson}))
   AND NOT EXISTS (
     SELECT 1 FROM ${t.outboundFollows} AS o
     WHERE o.account_id = ${viewerId} AND o.actor_uri = r.actor_uri AND o.state = 'Accepted'
-  )`;
+  )`,
+);
 
-export const upsertAccountModeration = (accountId: string, moderation: string, now: string) =>
+export const upsertAccountModeration = statement<
+  [accountId: string, moderation: string, now: string]
+>((accountId, moderation, now) =>
   qb
     .insert(t.accountModeration)
     .values({ accountId: accountId, moderation: moderation, createdAt: now, updatedAt: now })
     .onConflictDoUpdate({
       target: t.accountModeration.accountId,
-      set: { moderation: moderation, updatedAt: now },
-    });
+      set: { moderation: sql`${moderation}`, updatedAt: sql`${now}` },
+    }),
+);

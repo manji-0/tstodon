@@ -1,20 +1,17 @@
 import { and, asc, desc, eq, gt, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
-import { inJsonList, literal, qb } from "../builder";
+import { inJsonList, literal, qb, statement } from "../builder";
 import * as t from "../schema";
 
 /**
  * Record that the end of a remote poll a local account voted on is queued for
  * `at`, unless it already is.
  */
-export const claimRemotePollEnd = (
-  at: string,
-  statusId: string,
-  unlessAt: string,
-  votedStatusId: string,
-) =>
+export const claimRemotePollEnd = statement<
+  [at: string, statusId: string, unlessAt: string, votedStatusId: string]
+>((at, statusId, unlessAt, votedStatusId) =>
   qb
     .update(t.remoteStatuses)
-    .set({ pollEndQueuedAt: at })
+    .set({ pollEndQueuedAt: sql`${at}` })
     .where(
       and(
         eq(t.remoteStatuses.id, statusId),
@@ -22,22 +19,20 @@ export const claimRemotePollEnd = (
         sql`EXISTS (SELECT 1 FROM remote_poll_own_votes v WHERE v.status_id = ${votedStatusId})`,
       ),
     )
-    .returning({ id: t.remoteStatuses.id });
+    .returning({ id: t.remoteStatuses.id }),
+);
 
 /**
  * Mastodon's `Poll#possibly_stale?`: never fetched, or fetched before
  * `fetchedBefore` (a minute ago) and before the poll ends. Only from the
  * `previousFetchedAt` that was read, so a refresh that fails can put it back.
  */
-export const claimRemotePollRefresh = (
-  fetchedAt: string,
-  statusId: string,
-  fetchedBefore: string,
-  previousFetchedAt: string | null,
-) =>
+export const claimRemotePollRefresh = statement<
+  [fetchedAt: string, statusId: string, fetchedBefore: string, previousFetchedAt: string | null]
+>((fetchedAt, statusId, fetchedBefore, previousFetchedAt) =>
   qb
     .update(t.remoteStatuses)
-    .set({ pollFetchedAt: fetchedAt })
+    .set({ pollFetchedAt: sql`${fetchedAt}` })
     .where(
       and(
         eq(t.remoteStatuses.id, statusId),
@@ -55,16 +50,15 @@ export const claimRemotePollRefresh = (
         ),
       ),
     )
-    .returning({ id: t.remoteStatuses.id });
+    .returning({ id: t.remoteStatuses.id }),
+);
 
-export const claimRemoteStatusThreadBackfill = (
-  claimedAt: string,
-  statusId: string,
-  staleBefore: string,
-) =>
+export const claimRemoteStatusThreadBackfill = statement<
+  [claimedAt: string, statusId: string, staleBefore: string]
+>((claimedAt, statusId, staleBefore) =>
   qb
     .update(t.remoteStatuses)
-    .set({ contextFetchedAt: claimedAt })
+    .set({ contextFetchedAt: sql`${claimedAt}` })
     .where(
       and(
         eq(t.remoteStatuses.id, statusId),
@@ -74,21 +68,20 @@ export const claimRemoteStatusThreadBackfill = (
         ),
       ),
     )
-    .returning({ id: t.remoteStatuses.id });
+    .returning({ id: t.remoteStatuses.id }),
+);
 
 /**
  * Claim the one thread job of a cached remote reply whose parent is not
  * cached, unless a claim taken since `staleBefore` holds it; the parent's URI
  * when this claim took it.
  */
-export const claimRemoteStatusThreadResolve = (
-  claimedAt: string,
-  statusId: string,
-  staleBefore: string,
-) =>
+export const claimRemoteStatusThreadResolve = statement<
+  [claimedAt: string, statusId: string, staleBefore: string]
+>((claimedAt, statusId, staleBefore) =>
   qb
     .update(t.remoteStatuses)
-    .set({ threadResolveQueuedAt: claimedAt })
+    .set({ threadResolveQueuedAt: sql`${claimedAt}` })
     .where(
       and(
         eq(t.remoteStatuses.id, statusId),
@@ -102,40 +95,51 @@ export const claimRemoteStatusThreadResolve = (
   )`,
       ),
     )
-    .returning({ in_reply_to_uri: t.remoteStatuses.inReplyToUri });
+    .returning({ in_reply_to_uri: t.remoteStatuses.inReplyToUri }),
+);
 
-export const clearRemoteMediaForDomain = (
-  hostKeyFrom: string,
-  hostKeyTo: string,
-  now: string,
-) => sql`UPDATE ${t.remoteStatuses} SET media_json = '[]', updated_at = ${now}
+export const clearRemoteMediaForDomain = statement<
+  [hostKeyFrom: string, hostKeyTo: string, now: string]
+>(
+  (
+    hostKeyFrom,
+    hostKeyTo,
+    now,
+  ) => sql`UPDATE ${t.remoteStatuses} SET media_json = '[]', updated_at = ${now}
 -- The actors on the domain or a subdomain of it (\`hostKeyRange\`), by their
 -- account domain or the host of their URI, as \`by_domain_and_subdomains\`.
 WHERE actor_uri IN (
   SELECT actor_uri FROM ${t.remoteActors} WHERE host_key >= ${hostKeyFrom} AND host_key < ${hostKeyTo}
   UNION
   SELECT actor_uri FROM ${t.remoteActors} WHERE uri_host_key >= ${hostKeyFrom} AND uri_host_key < ${hostKeyTo}
-)`;
+)`,
+);
 
-export const deleteRemoteStatusByObjectUri = (objectUri: string, actorUri: string) =>
-  qb
-    .delete(t.remoteStatuses)
-    .where(and(eq(t.remoteStatuses.objectUri, objectUri), eq(t.remoteStatuses.actorUri, actorUri)))
-    .returning({ id: t.remoteStatuses.id, visibility: t.remoteStatuses.visibility });
+export const deleteRemoteStatusByObjectUri = statement<[objectUri: string, actorUri: string]>(
+  (objectUri, actorUri) =>
+    qb
+      .delete(t.remoteStatuses)
+      .where(
+        and(eq(t.remoteStatuses.objectUri, objectUri), eq(t.remoteStatuses.actorUri, actorUri)),
+      )
+      .returning({ id: t.remoteStatuses.id, visibility: t.remoteStatuses.visibility }),
+);
 
-export const findRemotePollEndQueued = (statusId: string) =>
+export const findRemotePollEndQueued = statement<[statusId: string]>((statusId) =>
   qb
     .select({ end_queued_at: sql`${t.remoteStatuses.pollEndQueuedAt}`.as("end_queued_at") })
     .from(t.remoteStatuses)
-    .where(eq(t.remoteStatuses.id, statusId));
+    .where(eq(t.remoteStatuses.id, statusId)),
+);
 
-export const findRemotePollFetchedAt = (statusId: string) =>
+export const findRemotePollFetchedAt = statement<[statusId: string]>((statusId) =>
   qb
     .select({ poll_fetched_at: t.remoteStatuses.pollFetchedAt })
     .from(t.remoteStatuses)
-    .where(eq(t.remoteStatuses.id, statusId));
+    .where(eq(t.remoteStatuses.id, statusId)),
+);
 
-export const findRemoteStatusById = (id: string) =>
+export const findRemoteStatusById = statement<[id: string]>((id) =>
   qb
     .select({
       id: t.remoteStatuses.id,
@@ -155,9 +159,10 @@ export const findRemoteStatusById = (id: string) =>
       quote_policy_json: t.remoteStatuses.quotePolicyJson,
     })
     .from(t.remoteStatuses)
-    .where(eq(t.remoteStatuses.id, id));
+    .where(eq(t.remoteStatuses.id, id)),
+);
 
-export const findRemoteStatusByObjectUri = (objectUri: string) =>
+export const findRemoteStatusByObjectUri = statement<[objectUri: string]>((objectUri) =>
   qb
     .select({
       id: t.remoteStatuses.id,
@@ -177,33 +182,22 @@ export const findRemoteStatusByObjectUri = (objectUri: string) =>
       quote_policy_json: t.remoteStatuses.quotePolicyJson,
     })
     .from(t.remoteStatuses)
-    .where(eq(t.remoteStatuses.objectUri, objectUri));
+    .where(eq(t.remoteStatuses.objectUri, objectUri)),
+);
 
-export const findRemoteStatusRefsByObjectUris = (objectUrisJson: string) =>
-  qb
-    .select({
-      id: t.remoteStatuses.id,
-      object_uri: t.remoteStatuses.objectUri,
-      actor_uri: t.remoteStatuses.actorUri,
-    })
-    .from(t.remoteStatuses)
-    .where(inJsonList(t.remoteStatuses.objectUri, objectUrisJson));
+export const findRemoteStatusRefsByObjectUris = statement<[objectUrisJson: string]>(
+  (objectUrisJson) =>
+    qb
+      .select({
+        id: t.remoteStatuses.id,
+        object_uri: t.remoteStatuses.objectUri,
+        actor_uri: t.remoteStatuses.actorUri,
+      })
+      .from(t.remoteStatuses)
+      .where(inJsonList(t.remoteStatuses.objectUri, objectUrisJson)),
+);
 
-export const findRemoteStatusReplyTargetByObjectUri = (objectUri: string) =>
-  qb
-    .select({
-      id: t.remoteStatuses.id,
-      object_uri: t.remoteStatuses.objectUri,
-      visibility: t.remoteStatuses.visibility,
-      limited_from_direct: t.remoteStatuses.limitedFromDirect,
-      in_reply_to_uri: t.remoteStatuses.inReplyToUri,
-      in_reply_to_account_id: t.remoteStatuses.inReplyToAccountId,
-      in_reply_to_actor_uri: t.remoteStatuses.inReplyToActorUri,
-    })
-    .from(t.remoteStatuses)
-    .where(eq(t.remoteStatuses.objectUri, objectUri));
-
-export const findRemoteStatusReplyTargets = (idsJson: string) =>
+export const findRemoteStatusReplyTargetByObjectUri = statement<[objectUri: string]>((objectUri) =>
   qb
     .select({
       id: t.remoteStatuses.id,
@@ -215,9 +209,10 @@ export const findRemoteStatusReplyTargets = (idsJson: string) =>
       in_reply_to_actor_uri: t.remoteStatuses.inReplyToActorUri,
     })
     .from(t.remoteStatuses)
-    .where(inJsonList(t.remoteStatuses.id, idsJson));
+    .where(eq(t.remoteStatuses.objectUri, objectUri)),
+);
 
-export const findRemoteStatusReplyTargetsByObjectUris = (objectUrisJson: string) =>
+export const findRemoteStatusReplyTargets = statement<[idsJson: string]>((idsJson) =>
   qb
     .select({
       id: t.remoteStatuses.id,
@@ -229,9 +224,26 @@ export const findRemoteStatusReplyTargetsByObjectUris = (objectUrisJson: string)
       in_reply_to_actor_uri: t.remoteStatuses.inReplyToActorUri,
     })
     .from(t.remoteStatuses)
-    .where(inJsonList(t.remoteStatuses.objectUri, objectUrisJson));
+    .where(inJsonList(t.remoteStatuses.id, idsJson)),
+);
 
-export const findRemoteStatusThreadRefresh = (statusId: string) =>
+export const findRemoteStatusReplyTargetsByObjectUris = statement<[objectUrisJson: string]>(
+  (objectUrisJson) =>
+    qb
+      .select({
+        id: t.remoteStatuses.id,
+        object_uri: t.remoteStatuses.objectUri,
+        visibility: t.remoteStatuses.visibility,
+        limited_from_direct: t.remoteStatuses.limitedFromDirect,
+        in_reply_to_uri: t.remoteStatuses.inReplyToUri,
+        in_reply_to_account_id: t.remoteStatuses.inReplyToAccountId,
+        in_reply_to_actor_uri: t.remoteStatuses.inReplyToActorUri,
+      })
+      .from(t.remoteStatuses)
+      .where(inJsonList(t.remoteStatuses.objectUri, objectUrisJson)),
+);
+
+export const findRemoteStatusThreadRefresh = statement<[statusId: string]>((statusId) =>
   qb
     .select({
       context_fetched_at: t.remoteStatuses.contextFetchedAt,
@@ -239,9 +251,10 @@ export const findRemoteStatusThreadRefresh = (statusId: string) =>
       context_refresh_count: t.remoteStatuses.contextRefreshCount,
     })
     .from(t.remoteStatuses)
-    .where(eq(t.remoteStatuses.id, statusId));
+    .where(eq(t.remoteStatuses.id, statusId)),
+);
 
-export const findRemoteStatusesByIds = (idsJson: string) =>
+export const findRemoteStatusesByIds = statement<[idsJson: string]>((idsJson) =>
   qb
     .select({
       id: t.remoteStatuses.id,
@@ -261,31 +274,36 @@ export const findRemoteStatusesByIds = (idsJson: string) =>
       quote_policy_json: t.remoteStatuses.quotePolicyJson,
     })
     .from(t.remoteStatuses)
-    .where(inJsonList(t.remoteStatuses.id, idsJson));
+    .where(inJsonList(t.remoteStatuses.id, idsJson)),
+);
 
 /**
  * The remote reply at `$1` when its chain of thread jobs stopped at the hop
  * limit: its claim holds `$2`, a time that never goes stale.
  */
-export const findRemoteThreadResolveExhausted = (objectUri: string, exhausted: string) =>
-  qb
-    .select({ id: t.remoteStatuses.id })
-    .from(t.remoteStatuses)
-    .where(
-      and(
-        eq(t.remoteStatuses.objectUri, objectUri),
-        eq(t.remoteStatuses.threadResolveQueuedAt, exhausted),
+export const findRemoteThreadResolveExhausted = statement<[objectUri: string, exhausted: string]>(
+  (objectUri, exhausted) =>
+    qb
+      .select({ id: t.remoteStatuses.id })
+      .from(t.remoteStatuses)
+      .where(
+        and(
+          eq(t.remoteStatuses.objectUri, objectUri),
+          eq(t.remoteStatuses.threadResolveQueuedAt, exhausted),
+        ),
       ),
-    );
+);
 
-export const finishRemoteStatusThreadBackfill = (statusId: string, resultCount: number) =>
-  qb
-    .update(t.remoteStatuses)
-    .set({
-      contextRefreshedAt: sql`${t.remoteStatuses.contextFetchedAt}`,
-      contextRefreshCount: resultCount,
-    })
-    .where(eq(t.remoteStatuses.id, statusId));
+export const finishRemoteStatusThreadBackfill = statement<[statusId: string, resultCount: number]>(
+  (statusId, resultCount) =>
+    qb
+      .update(t.remoteStatuses)
+      .set({
+        contextRefreshedAt: sql`${t.remoteStatuses.contextFetchedAt}`,
+        contextRefreshCount: sql`${resultCount}`,
+      })
+      .where(eq(t.remoteStatuses.id, statusId)),
+);
 
 /**
  * The reply's `in_reply_to_account_id`: a local parent's author, or a held
@@ -298,26 +316,48 @@ export const finishRemoteStatusThreadBackfill = (statusId: string, resultCount: 
  * the batch on the unique object_uri, where upsertRemoteStatus.sql would
  * update that row and leave the batch keyed on an id no row holds.
  */
-export const insertRemoteStatus = (
-  id: string,
-  actorUri: string,
-  objectUri: string,
-  url: string | null,
-  contentHtml: string,
-  spoilerText: string,
-  visibility: string,
-  sensitive: number,
-  language: string | null,
-  publishedAt: string,
-  mediaJson: string,
-  createdAt: string,
-  updatedAt: string,
-  inReplyToUri: string | null,
-  editedAt: string | null,
-  pollJson: string | null,
-  quotePolicyJson: string | null,
-  inReplyToLocalId: string | null,
-) => sql`INSERT INTO ${t.remoteStatuses} (
+export const insertRemoteStatus = statement<
+  [
+    id: string,
+    actorUri: string,
+    objectUri: string,
+    url: string | null,
+    contentHtml: string,
+    spoilerText: string,
+    visibility: string,
+    sensitive: number,
+    language: string | null,
+    publishedAt: string,
+    mediaJson: string,
+    createdAt: string,
+    updatedAt: string,
+    inReplyToUri: string | null,
+    editedAt: string | null,
+    pollJson: string | null,
+    quotePolicyJson: string | null,
+    inReplyToLocalId: string | null,
+  ]
+>(
+  (
+    id,
+    actorUri,
+    objectUri,
+    url,
+    contentHtml,
+    spoilerText,
+    visibility,
+    sensitive,
+    language,
+    publishedAt,
+    mediaJson,
+    createdAt,
+    updatedAt,
+    inReplyToUri,
+    editedAt,
+    pollJson,
+    quotePolicyJson,
+    inReplyToLocalId,
+  ) => sql`INSERT INTO ${t.remoteStatuses} (
   id, actor_uri, object_uri, url, content_html, spoiler_text,
   visibility, sensitive, language, published_at, media_json, created_at, updated_at, in_reply_to_uri, edited_at, poll_json, quote_policy_json,
   in_reply_to_account_id, in_reply_to_actor_uri
@@ -334,47 +374,53 @@ export const insertRemoteStatus = (
                       THEN p.in_reply_to_actor_uri ELSE p.actor_uri END
           FROM ${t.remoteStatuses} p WHERE p.object_uri = ${inReplyToUri})
   END
-)`;
+)`,
+);
 
 /**
  * Which of the given object URIs name a cached remote status.
  */
-export const listCachedRemoteStatusUris = (objectUrisJson: string) =>
+export const listCachedRemoteStatusUris = statement<[objectUrisJson: string]>((objectUrisJson) =>
   qb
     .select({ object_uri: t.remoteStatuses.objectUri })
     .from(t.remoteStatuses)
-    .where(inJsonList(t.remoteStatuses.objectUri, objectUrisJson));
+    .where(inJsonList(t.remoteStatuses.objectUri, objectUrisJson)),
+);
 
-export const listRemoteActorHomeEntryIds = (actorUri: string, limit: number) => sql`SELECT id FROM (
+export const listRemoteActorHomeEntryIds = statement<[actorUri: string, limit: number]>(
+  (actorUri, limit) => sql`SELECT id FROM (
   SELECT id FROM ${t.remoteStatuses}
   WHERE actor_uri = ${actorUri} AND visibility IN ('public', 'unlisted', 'private')
   UNION ALL
   SELECT id FROM ${t.remoteBoosts} WHERE actor_uri = ${actorUri}
-) ORDER BY id DESC LIMIT ${limit}`;
+) ORDER BY id DESC LIMIT ${limit}`,
+);
 
-export const listRemoteStatusCards = (idsJson: string) =>
+export const listRemoteStatusCards = statement<[idsJson: string]>((idsJson) =>
   qb
     .select({ id: t.remoteStatuses.id, card_json: t.remoteStatuses.cardJson })
     .from(t.remoteStatuses)
-    .where(and(isNotNull(t.remoteStatuses.cardJson), inJsonList(t.remoteStatuses.id, idsJson)));
+    .where(and(isNotNull(t.remoteStatuses.cardJson), inJsonList(t.remoteStatuses.id, idsJson))),
+);
 
 /**
  * The remote statuses one retention run examines: the next `$3` ids after the
  * cursor and below the cutoff's id, walked through the primary key, so a run
  * reads at most `$3` rows however large the table is.
  */
-export const listRemoteStatusRetentionSlice = (afterId: string, beforeId: string, limit: number) =>
+export const listRemoteStatusRetentionSlice = statement<
+  [afterId: string, beforeId: string, limit: number]
+>((afterId, beforeId, limit) =>
   qb
     .select({ id: t.remoteStatuses.id, actor_uri: t.remoteStatuses.actorUri })
     .from(t.remoteStatuses)
     .where(and(gt(t.remoteStatuses.id, afterId), lt(t.remoteStatuses.id, beforeId)))
     .orderBy(asc(t.remoteStatuses.id))
-    .limit(limit);
+    .limit(limit),
+);
 
-export const listRemoteThreadAncestors = (
-  objectUri: string,
-  maxSteps: number,
-) => sql`WITH RECURSIVE chain(id, in_reply_to_uri, depth, path) AS (
+export const listRemoteThreadAncestors = statement<[objectUri: string, maxSteps: number]>(
+  (objectUri, maxSteps) => sql`WITH RECURSIVE chain(id, in_reply_to_uri, depth, path) AS (
   SELECT r.id, r.in_reply_to_uri, 1, ',' || r.id || ',' FROM ${t.remoteStatuses} r WHERE r.object_uri = ${objectUri}
   UNION ALL
   SELECT p.id, p.in_reply_to_uri, chain.depth + 1, chain.path || p.id || ','
@@ -383,7 +429,8 @@ export const listRemoteThreadAncestors = (
 )
 SELECT r.id, r.actor_uri, r.object_uri, r.url, r.content_html, r.spoiler_text, r.visibility, r.sensitive, r.language, r.published_at, r.edited_at, r.media_json, r.card_json, r.poll_json, r.quote_policy_json, r.in_reply_to_uri, chain.depth
 FROM chain JOIN ${t.remoteStatuses} r ON r.id = chain.id
-ORDER BY chain.depth`;
+ORDER BY chain.depth`,
+);
 
 /**
  * The cached public and unlisted replies `depth` levels below the remote
@@ -396,13 +443,16 @@ ORDER BY chain.depth`;
  * root is not visited again, so a self-reply or a reply cycle ends there,
  * as Mastodon's `FetchAllRepliesWorker` keeps the URIs it has seen.
  */
-export const listRemoteThreadLevel = (
-  rootId: string,
-  depth: number,
-  afterId: string,
-  limit: number,
-  walkStartedAt: string,
-) => sql`WITH RECURSIVE tree(id, object_uri, depth, path) AS (
+export const listRemoteThreadLevel = statement<
+  [rootId: string, depth: number, afterId: string, limit: number, walkStartedAt: string]
+>(
+  (
+    rootId,
+    depth,
+    afterId,
+    limit,
+    walkStartedAt,
+  ) => sql`WITH RECURSIVE tree(id, object_uri, depth, path) AS (
   SELECT id, object_uri, 0, ',' || id || ',' FROM ${t.remoteStatuses} WHERE id = ${rootId}
   UNION ALL
   SELECT r.id, r.object_uri, tree.depth + 1, tree.path || r.id || ',' FROM tree
@@ -413,9 +463,10 @@ export const listRemoteThreadLevel = (
 SELECT tree.id, tree.object_uri, s.actor_uri, s.published_at, s.replies_fetched_at,
   CASE WHEN julianday(s.created_at) < julianday(${walkStartedAt}) THEN 1 ELSE 0 END AS cached_before_walk
 FROM tree JOIN ${t.remoteStatuses} s ON s.id = tree.id
-WHERE tree.depth = ${depth} AND tree.id > ${afterId} ORDER BY tree.id LIMIT ${limit}`;
+WHERE tree.depth = ${depth} AND tree.id > ${afterId} ORDER BY tree.id LIMIT ${limit}`,
+);
 
-export const listUnindexedRemoteStatuses = (limit: number) =>
+export const listUnindexedRemoteStatuses = statement<[limit: number]>((limit) =>
   qb
     .select({
       id: t.remoteStatuses.id,
@@ -425,29 +476,34 @@ export const listUnindexedRemoteStatuses = (limit: number) =>
     .from(t.remoteStatuses)
     .where(eq(t.remoteStatuses.tagsIndexed, literal(0)))
     .orderBy(desc(t.remoteStatuses.id))
-    .limit(limit);
+    .limit(limit),
+);
 
-export const markRemotePollFetched = (fetchedAt: string, statusId: string) =>
-  qb
-    .update(t.remoteStatuses)
-    .set({ pollFetchedAt: fetchedAt })
-    .where(and(eq(t.remoteStatuses.id, statusId), isNotNull(t.remoteStatuses.pollJson)));
+export const markRemotePollFetched = statement<[fetchedAt: string, statusId: string]>(
+  (fetchedAt, statusId) =>
+    qb
+      .update(t.remoteStatuses)
+      .set({ pollFetchedAt: sql`${fetchedAt}` })
+      .where(and(eq(t.remoteStatuses.id, statusId), isNotNull(t.remoteStatuses.pollJson))),
+);
 
-export const markRemoteStatusTagsIndexed = (id: string) =>
-  qb.update(t.remoteStatuses).set({ tagsIndexed: 1 }).where(eq(t.remoteStatuses.id, id));
+export const markRemoteStatusTagsIndexed = statement<[id: string]>((id) =>
+  qb.update(t.remoteStatuses).set({ tagsIndexed: 1 }).where(eq(t.remoteStatuses.id, id)),
+);
 
 /**
  * The last statement of the tag backfill's page; returns the statuses this
  * run indexed.
  */
-export const markRemoteStatusesTagsIndexed = (idsJson: string) =>
+export const markRemoteStatusesTagsIndexed = statement<[idsJson: string]>((idsJson) =>
   qb
     .update(t.remoteStatuses)
     .set({ tagsIndexed: 1 })
     .where(
       and(eq(t.remoteStatuses.tagsIndexed, literal(0)), inJsonList(t.remoteStatuses.id, idsJson)),
     )
-    .returning({ id: t.remoteStatuses.id });
+    .returning({ id: t.remoteStatuses.id }),
+);
 
 /**
  * Delete the remote statuses of one retention slice, ids in ($1, $2], that
@@ -466,12 +522,9 @@ export const markRemoteStatusesTagsIndexed = (idsJson: string) =>
  * (D1's `changes` also counts the cascaded rows). Deleting cascades to the
  * status's tags, edits, remote mentions, pins and the boosts of it.
  */
-export const pruneRemoteStatusRetentionSlice = (
-  afterId: string,
-  throughId: string,
-  updatedBefore: string,
-  localStatusUriPrefix: string,
-) =>
+export const pruneRemoteStatusRetentionSlice = statement<
+  [afterId: string, throughId: string, updatedBefore: string, localStatusUriPrefix: string]
+>((afterId, throughId, updatedBefore, localStatusUriPrefix) =>
   qb
     .delete(t.remoteStatuses)
     .where(
@@ -515,54 +568,58 @@ export const pruneRemoteStatusRetentionSlice = (
   )`,
       ),
     )
-    .returning({ id: t.remoteStatuses.id });
+    .returning({ id: t.remoteStatuses.id }),
+);
 
 /**
  * Put back the fetch time a failed refresh claimed, unless something else
  * recorded a fetch since.
  */
-export const releaseRemotePollRefresh = (
-  previousFetchedAt: string | null,
-  statusId: string,
-  claimedAt: string,
-) =>
+export const releaseRemotePollRefresh = statement<
+  [previousFetchedAt: string | null, statusId: string, claimedAt: string]
+>((previousFetchedAt, statusId, claimedAt) =>
   qb
     .update(t.remoteStatuses)
-    .set({ pollFetchedAt: previousFetchedAt })
-    .where(and(eq(t.remoteStatuses.id, statusId), eq(t.remoteStatuses.pollFetchedAt, claimedAt)));
+    .set({ pollFetchedAt: sql`${previousFetchedAt}` })
+    .where(and(eq(t.remoteStatuses.id, statusId), eq(t.remoteStatuses.pollFetchedAt, claimedAt))),
+);
 
-export const releaseRemoteStatusThreadBackfill = (statusId: string, claimedAt: string) =>
-  qb
-    .update(t.remoteStatuses)
-    .set({ contextFetchedAt: null })
-    .where(
-      and(eq(t.remoteStatuses.id, statusId), eq(t.remoteStatuses.contextFetchedAt, claimedAt)),
-    );
+export const releaseRemoteStatusThreadBackfill = statement<[statusId: string, claimedAt: string]>(
+  (statusId, claimedAt) =>
+    qb
+      .update(t.remoteStatuses)
+      .set({ contextFetchedAt: null })
+      .where(
+        and(eq(t.remoteStatuses.id, statusId), eq(t.remoteStatuses.contextFetchedAt, claimedAt)),
+      ),
+);
 
-export const releaseRemoteStatusThreadResolve = (statusId: string, claimedAt: string) =>
-  qb
-    .update(t.remoteStatuses)
-    .set({ threadResolveQueuedAt: null })
-    .where(
-      and(eq(t.remoteStatuses.id, statusId), eq(t.remoteStatuses.threadResolveQueuedAt, claimedAt)),
-    );
+export const releaseRemoteStatusThreadResolve = statement<[statusId: string, claimedAt: string]>(
+  (statusId, claimedAt) =>
+    qb
+      .update(t.remoteStatuses)
+      .set({ threadResolveQueuedAt: null })
+      .where(
+        and(
+          eq(t.remoteStatuses.id, statusId),
+          eq(t.remoteStatuses.threadResolveQueuedAt, claimedAt),
+        ),
+      ),
+);
 
 /**
  * `updated_at` is written as the instants the other writers of the row
  * store, not as CURRENT_TIMESTAMP's 'YYYY-MM-DD HH:MM:SS': the heal of a row
  * whose edit date does not read orders a document against it.
  */
-export const setRemoteStatusCard = (
-  id: string,
-  cardJson: string,
-  cardUrl: string,
-  onlyIfMissing: number,
-) =>
+export const setRemoteStatusCard = statement<
+  [id: string, cardJson: string, cardUrl: string, onlyIfMissing: number]
+>((id, cardJson, cardUrl, onlyIfMissing) =>
   qb
     .update(t.remoteStatuses)
     .set({
-      cardJson: cardJson,
-      cardUrl: cardUrl,
+      cardJson: sql`${cardJson}`,
+      cardUrl: sql`${cardUrl}`,
       updatedAt: sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     })
     .where(
@@ -575,16 +632,19 @@ export const setRemoteStatusCard = (
         ),
       ),
     )
-    .returning({ id: t.remoteStatuses.id });
+    .returning({ id: t.remoteStatuses.id }),
+);
 
 /**
  * Record that the reply tree walk read the remote status's `replies` now.
  */
-export const stampRemoteStatusRepliesFetched = (fetchedAt: string, statusId: string) =>
-  qb
-    .update(t.remoteStatuses)
-    .set({ repliesFetchedAt: fetchedAt })
-    .where(eq(t.remoteStatuses.id, statusId));
+export const stampRemoteStatusRepliesFetched = statement<[fetchedAt: string, statusId: string]>(
+  (fetchedAt, statusId) =>
+    qb
+      .update(t.remoteStatuses)
+      .set({ repliesFetchedAt: sql`${fetchedAt}` })
+      .where(eq(t.remoteStatuses.id, statusId)),
+);
 
 /**
  * The reply's `in_reply_to_account_id`: a local parent's author, or a held
@@ -593,26 +653,48 @@ export const stampRemoteStatusRepliesFetched = (fetchedAt: string, statusId: str
  * `carried_over_reply_to_account_id`). `inReplyToLocalId` is the local
  * status `inReplyToUri` names, if it names one.
  */
-export const upsertRemoteStatus = (
-  id: string,
-  actorUri: string,
-  objectUri: string,
-  url: string | null,
-  contentHtml: string,
-  spoilerText: string,
-  visibility: string,
-  sensitive: number,
-  language: string | null,
-  publishedAt: string,
-  mediaJson: string,
-  createdAt: string,
-  updatedAt: string,
-  inReplyToUri: string | null,
-  editedAt: string | null,
-  pollJson: string | null,
-  quotePolicyJson: string | null,
-  inReplyToLocalId: string | null,
-) => sql`INSERT INTO ${t.remoteStatuses} (
+export const upsertRemoteStatus = statement<
+  [
+    id: string,
+    actorUri: string,
+    objectUri: string,
+    url: string | null,
+    contentHtml: string,
+    spoilerText: string,
+    visibility: string,
+    sensitive: number,
+    language: string | null,
+    publishedAt: string,
+    mediaJson: string,
+    createdAt: string,
+    updatedAt: string,
+    inReplyToUri: string | null,
+    editedAt: string | null,
+    pollJson: string | null,
+    quotePolicyJson: string | null,
+    inReplyToLocalId: string | null,
+  ]
+>(
+  (
+    id,
+    actorUri,
+    objectUri,
+    url,
+    contentHtml,
+    spoilerText,
+    visibility,
+    sensitive,
+    language,
+    publishedAt,
+    mediaJson,
+    createdAt,
+    updatedAt,
+    inReplyToUri,
+    editedAt,
+    pollJson,
+    quotePolicyJson,
+    inReplyToLocalId,
+  ) => sql`INSERT INTO ${t.remoteStatuses} (
   id, actor_uri, object_uri, url, content_html, spoiler_text,
   visibility, sensitive, language, published_at, media_json, created_at, updated_at, in_reply_to_uri, edited_at, poll_json, quote_policy_json,
   in_reply_to_account_id, in_reply_to_actor_uri
@@ -645,4 +727,5 @@ ON CONFLICT(object_uri) DO UPDATE SET
   quote_policy_json = excluded.quote_policy_json,
   edited_at = coalesce(excluded.edited_at, edited_at),
   updated_at = excluded.updated_at
-WHERE remote_statuses.actor_uri = excluded.actor_uri`;
+WHERE remote_statuses.actor_uri = excluded.actor_uri`,
+);

@@ -1,8 +1,8 @@
 import { desc, eq, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const findOutboundActivity = (id: string) =>
+export const findOutboundActivity = statement<[id: string]>((id) =>
   qb
     .select({
       id: t.outboundActivities.id,
@@ -12,7 +12,8 @@ export const findOutboundActivity = (id: string) =>
       created_at: t.outboundActivities.createdAt,
     })
     .from(t.outboundActivities)
-    .where(eq(t.outboundActivities.id, id));
+    .where(eq(t.outboundActivities.id, id)),
+);
 
 /**
  * An outbound activity with its signer's username and key: its account's, or
@@ -21,7 +22,7 @@ export const findOutboundActivity = (id: string) =>
  * tells a Linked Data signature stored before it, made with the old key;
  * `forward_of` tells a forwarded body, whose signature is not ours to make.
  */
-export const findOutboundActivityWithSigner = (id: string) =>
+export const findOutboundActivityWithSigner = statement<[id: string]>((id) =>
   qb
     .select({
       id: t.outboundActivities.id,
@@ -47,19 +48,22 @@ export const findOutboundActivityWithSigner = (id: string) =>
       t.outboundDepartedSigners,
       eq(t.outboundDepartedSigners.activityId, t.outboundActivities.id),
     )
-    .where(eq(t.outboundActivities.id, id));
+    .where(eq(t.outboundActivities.id, id)),
+);
 
 /**
  * A NULL account marks an activity the instance actor signs.
  */
-export const insertOutboundActivity = (
-  id: string,
-  accountId: string | null,
-  kind: string,
-  payloadJson: string,
-  createdAt: string,
-  synchronizeFollowers: number,
-) =>
+export const insertOutboundActivity = statement<
+  [
+    id: string,
+    accountId: string | null,
+    kind: string,
+    payloadJson: string,
+    createdAt: string,
+    synchronizeFollowers: number,
+  ]
+>((id, accountId, kind, payloadJson, createdAt, synchronizeFollowers) =>
   qb.insert(t.outboundActivities).values({
     id: id,
     accountId: accountId,
@@ -67,21 +71,24 @@ export const insertOutboundActivity = (
     payloadJson: payloadJson,
     createdAt: createdAt,
     synchronizeFollowers: synchronizeFollowers,
-  });
+  }),
+);
 
-export const listOutboundActivities = (accountId: string, limit: number) =>
-  qb
-    .select({
-      id: t.outboundActivities.id,
-      account_id: t.outboundActivities.accountId,
-      kind: t.outboundActivities.kind,
-      payload_json: t.outboundActivities.payloadJson,
-      created_at: t.outboundActivities.createdAt,
-    })
-    .from(t.outboundActivities)
-    .where(eq(t.outboundActivities.accountId, accountId))
-    .orderBy(desc(t.outboundActivities.id))
-    .limit(limit);
+export const listOutboundActivities = statement<[accountId: string, limit: number]>(
+  (accountId, limit) =>
+    qb
+      .select({
+        id: t.outboundActivities.id,
+        account_id: t.outboundActivities.accountId,
+        kind: t.outboundActivities.kind,
+        payload_json: t.outboundActivities.payloadJson,
+        created_at: t.outboundActivities.createdAt,
+      })
+      .from(t.outboundActivities)
+      .where(eq(t.outboundActivities.accountId, accountId))
+      .orderBy(desc(t.outboundActivities.id))
+      .limit(limit),
+);
 
 /**
  * Up to `limit` of the oldest outbound activities created before
@@ -93,8 +100,9 @@ export const listOutboundActivities = (accountId: string, limit: number) =>
  * statuses as they are now, and `Undo` and `Delete` are built from
  * `outbound_follows`, the statuses and the interaction tables, not from here.
  */
-export const pruneOutboundActivities = (createdBefore: string, limit: number) =>
-  qb.delete(t.outboundActivities).where(sql`${t.outboundActivities.id} IN (
+export const pruneOutboundActivities = statement<[createdBefore: string, limit: number]>(
+  (createdBefore, limit) =>
+    qb.delete(t.outboundActivities).where(sql`${t.outboundActivities.id} IN (
     SELECT o.id FROM outbound_activities o
     WHERE o.created_at < ${createdBefore}
       AND NOT EXISTS (
@@ -109,4 +117,5 @@ export const pruneOutboundActivities = (createdBefore: string, limit: number) =>
       )
     ORDER BY o.created_at
     LIMIT ${limit}
-  )`);
+  )`),
+);

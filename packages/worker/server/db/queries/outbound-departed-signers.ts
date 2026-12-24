@@ -1,11 +1,10 @@
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const insertOutboundDepartedSigner = (
-  activityId: string,
-  username: string,
-  privateKeyJwk: string,
-) =>
+export const insertOutboundDepartedSigner = statement<
+  [activityId: string, username: string, privateKeyJwk: string]
+>((activityId, username, privateKeyJwk) =>
   qb
     .insert(t.outboundDepartedSigners)
-    .values({ activityId: activityId, username: username, privateKeyJwk: privateKeyJwk });
+    .values({ activityId: activityId, username: username, privateKeyJwk: privateKeyJwk }),
+);

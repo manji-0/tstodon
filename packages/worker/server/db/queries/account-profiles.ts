@@ -1,8 +1,8 @@
 import { and, eq, sql } from "drizzle-orm";
-import { inJsonList, qb } from "../builder";
+import { inJsonList, qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const findAccountProfile = (accountId: string) =>
+export const findAccountProfile = statement<[accountId: string]>((accountId) =>
   qb
     .select({
       account_id: t.accountProfiles.accountId,
@@ -18,9 +18,10 @@ export const findAccountProfile = (accountId: string) =>
       header_content_type: t.accountProfiles.headerContentType,
     })
     .from(t.accountProfiles)
-    .where(eq(t.accountProfiles.accountId, accountId));
+    .where(eq(t.accountProfiles.accountId, accountId)),
+);
 
-export const listAccountProfiles = (idsJson: string) =>
+export const listAccountProfiles = statement<[idsJson: string]>((idsJson) =>
   qb
     .select({
       account_id: t.accountProfiles.accountId,
@@ -36,17 +37,15 @@ export const listAccountProfiles = (idsJson: string) =>
       header_content_type: t.accountProfiles.headerContentType,
     })
     .from(t.accountProfiles)
-    .where(inJsonList(t.accountProfiles.accountId, idsJson));
+    .where(inJsonList(t.accountProfiles.accountId, idsJson)),
+);
 
 /**
  * Only while the field still holds the value that was checked.
  */
-export const markLocalProfileFieldVerified = (
-  verifiedAt: string,
-  accountId: string,
-  fieldIndex: number,
-  value: string,
-) =>
+export const markLocalProfileFieldVerified = statement<
+  [verifiedAt: string, accountId: string, fieldIndex: number, value: string]
+>((verifiedAt, accountId, fieldIndex, value) =>
   qb
     .update(t.accountProfiles)
     .set({
@@ -57,24 +56,43 @@ export const markLocalProfileFieldVerified = (
         eq(t.accountProfiles.accountId, accountId),
         sql`json_extract(${t.accountProfiles.fieldsJson}, '$[' || CAST(${fieldIndex} AS INTEGER) || '].value') = ${value}`,
       ),
-    );
+    ),
+);
 
-export const upsertAccountProfile = (
-  accountId: string,
-  note: string,
-  fieldsJson: string,
-  bot: number,
-  discoverable: number,
-  indexable: number,
-  hideCollections: number,
-  avatarObjectKey: string | null,
-  avatarContentType: string | null,
-  headerObjectKey: string | null,
-  headerContentType: string | null,
-  now: string,
-  avatarFileSize: number | null,
-  headerFileSize: number | null,
-) => sql`INSERT INTO ${t.accountProfiles} (
+export const upsertAccountProfile = statement<
+  [
+    accountId: string,
+    note: string,
+    fieldsJson: string,
+    bot: number,
+    discoverable: number,
+    indexable: number,
+    hideCollections: number,
+    avatarObjectKey: string | null,
+    avatarContentType: string | null,
+    headerObjectKey: string | null,
+    headerContentType: string | null,
+    now: string,
+    avatarFileSize: number | null,
+    headerFileSize: number | null,
+  ]
+>(
+  (
+    accountId,
+    note,
+    fieldsJson,
+    bot,
+    discoverable,
+    indexable,
+    hideCollections,
+    avatarObjectKey,
+    avatarContentType,
+    headerObjectKey,
+    headerContentType,
+    now,
+    avatarFileSize,
+    headerFileSize,
+  ) => sql`INSERT INTO ${t.accountProfiles} (
   account_id, note, fields_json, bot, discoverable, indexable, hide_collections,
   avatar_object_key, avatar_content_type, header_object_key, header_content_type, updated_at,
   avatar_file_size, header_file_size
@@ -96,4 +114,5 @@ ON CONFLICT(account_id) DO UPDATE SET
   header_file_size = CASE
     WHEN ${headerObjectKey} IS NULL THEN NULL
     WHEN header_object_key IS ${headerObjectKey} THEN header_file_size
-    ELSE ${headerFileSize} END`;
+    ELSE ${headerFileSize} END`,
+);

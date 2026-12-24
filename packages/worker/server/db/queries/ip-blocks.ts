@@ -1,10 +1,12 @@
 import { asc, eq, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const deleteIpBlock = (id: string) => qb.delete(t.ipBlocks).where(eq(t.ipBlocks.id, id));
+export const deleteIpBlock = statement<[id: string]>((id) =>
+  qb.delete(t.ipBlocks).where(eq(t.ipBlocks.id, id)),
+);
 
-export const findIpBlockById = (id: string) =>
+export const findIpBlockById = statement<[id: string]>((id) =>
   qb
     .select({
       id: t.ipBlocks.id,
@@ -16,9 +18,10 @@ export const findIpBlockById = (id: string) =>
     })
     .from(t.ipBlocks)
     .where(eq(t.ipBlocks.id, id))
-    .limit(1);
+    .limit(1),
+);
 
-export const findIpBlockByIp = (ip: string) =>
+export const findIpBlockByIp = statement<[ip: string]>((ip) =>
   qb
     .select({
       id: t.ipBlocks.id,
@@ -30,16 +33,12 @@ export const findIpBlockByIp = (ip: string) =>
     })
     .from(t.ipBlocks)
     .where(eq(t.ipBlocks.ip, ip))
-    .limit(1);
+    .limit(1),
+);
 
-export const insertIpBlock = (
-  id: string,
-  ip: string,
-  severity: string,
-  comment: string,
-  createdAt: string,
-  expiresAt: string,
-) =>
+export const insertIpBlock = statement<
+  [id: string, ip: string, severity: string, comment: string, createdAt: string, expiresAt: string]
+>((id, ip, severity, comment, createdAt, expiresAt) =>
   qb.insert(t.ipBlocks).values({
     id: id,
     ip: ip,
@@ -48,12 +47,13 @@ export const insertIpBlock = (
     createdAt: createdAt,
     updatedAt: createdAt,
     expiresAt: sql`NULLIF(${expiresAt}, '')`,
-  });
+  }),
+);
 
 /**
  * Every IP block, for the per-isolate list the request middleware and sign-up check.
  */
-export const listIpBlocks = () =>
+export const listIpBlocks = statement<[]>(() =>
   qb
     .select({
       id: t.ipBlocks.id,
@@ -64,23 +64,20 @@ export const listIpBlocks = () =>
       expires_at: t.ipBlocks.expiresAt,
     })
     .from(t.ipBlocks)
-    .orderBy(asc(t.ipBlocks.id));
+    .orderBy(asc(t.ipBlocks.id)),
+);
 
-export const updateIpBlock = (
-  id: string,
-  ip: string,
-  severity: string,
-  comment: string,
-  expiresAt: string,
-  updatedAt: string,
-) =>
+export const updateIpBlock = statement<
+  [id: string, ip: string, severity: string, comment: string, expiresAt: string, updatedAt: string]
+>((id, ip, severity, comment, expiresAt, updatedAt) =>
   qb
     .update(t.ipBlocks)
     .set({
-      ip: ip,
-      severity: severity,
-      comment: comment,
+      ip: sql`${ip}`,
+      severity: sql`${severity}`,
+      comment: sql`${comment}`,
       expiresAt: sql`NULLIF(${expiresAt}, '')`,
-      updatedAt: updatedAt,
+      updatedAt: sql`${updatedAt}`,
     })
-    .where(eq(t.ipBlocks.id, id));
+    .where(eq(t.ipBlocks.id, id)),
+);

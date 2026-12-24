@@ -1,14 +1,15 @@
-import { and, desc, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
-import { qb } from "../builder";
+import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const deleteAnnouncementById = (id: string) =>
+export const deleteAnnouncementById = statement<[id: string]>((id) =>
   qb
     .delete(t.announcements)
     .where(eq(t.announcements.id, id))
-    .returning({ id: t.announcements.id });
+    .returning({ id: t.announcements.id }),
+);
 
-export const findAnnouncementById = (id: string) =>
+export const findAnnouncementById = statement<[id: string]>((id) =>
   qb
     .select({
       id: t.announcements.id,
@@ -23,18 +24,21 @@ export const findAnnouncementById = (id: string) =>
     })
     .from(t.announcements)
     .where(eq(t.announcements.id, id))
-    .limit(1);
+    .limit(1),
+);
 
-export const insertAnnouncement = (
-  id: string,
-  content: string,
-  startsAt: string | null,
-  endsAt: string | null,
-  allDay: number,
-  publishedAt: string | null,
-  now: string,
-  text: string | null,
-) =>
+export const insertAnnouncement = statement<
+  [
+    id: string,
+    content: string,
+    startsAt: string | null,
+    endsAt: string | null,
+    allDay: number,
+    publishedAt: string | null,
+    now: string,
+    text: string | null,
+  ]
+>((id, content, startsAt, endsAt, allDay, publishedAt, now, text) =>
   qb.insert(t.announcements).values({
     id: id,
     content: content,
@@ -45,9 +49,10 @@ export const insertAnnouncement = (
     createdAt: now,
     updatedAt: now,
     text: text,
-  });
+  }),
+);
 
-export const listAdminAnnouncements = () =>
+export const listAdminAnnouncements = statement<[]>(() =>
   qb
     .select({
       id: t.announcements.id,
@@ -61,9 +66,10 @@ export const listAdminAnnouncements = () =>
       updated_at: t.announcements.updatedAt,
     })
     .from(t.announcements)
-    .orderBy(desc(t.announcements.createdAt), desc(t.announcements.id));
+    .orderBy(desc(t.announcements.createdAt), desc(t.announcements.id)),
+);
 
-export const listPublishedAnnouncements = (now: string) =>
+export const listPublishedAnnouncements = statement<[now: string]>((now) =>
   qb
     .select({
       id: t.announcements.id,
@@ -85,35 +91,42 @@ export const listPublishedAnnouncements = (now: string) =>
         or(isNull(t.announcements.endsAt), gt(t.announcements.endsAt, now)),
       ),
     )
-    .orderBy(desc(t.announcements.publishedAt), desc(t.announcements.id));
+    .orderBy(desc(t.announcements.publishedAt), desc(t.announcements.id)),
+);
 
-export const setAnnouncementPublished = (id: string, publishedAt: string | null, now: string) =>
+export const setAnnouncementPublished = statement<
+  [id: string, publishedAt: string | null, now: string]
+>((id, publishedAt, now) =>
   qb
     .update(t.announcements)
-    .set({ publishedAt: publishedAt, updatedAt: now })
+    .set({ publishedAt: sql`${publishedAt}`, updatedAt: sql`${now}` })
     .where(eq(t.announcements.id, id))
-    .returning({ id: t.announcements.id });
+    .returning({ id: t.announcements.id }),
+);
 
-export const updateAnnouncement = (
-  id: string,
-  content: string,
-  startsAt: string | null,
-  endsAt: string | null,
-  allDay: number,
-  publishedAt: string | null,
-  now: string,
-  text: string | null,
-) =>
+export const updateAnnouncement = statement<
+  [
+    id: string,
+    content: string,
+    startsAt: string | null,
+    endsAt: string | null,
+    allDay: number,
+    publishedAt: string | null,
+    now: string,
+    text: string | null,
+  ]
+>((id, content, startsAt, endsAt, allDay, publishedAt, now, text) =>
   qb
     .update(t.announcements)
     .set({
-      content: content,
-      startsAt: startsAt,
-      endsAt: endsAt,
-      allDay: allDay,
-      publishedAt: publishedAt,
-      updatedAt: now,
-      text: text,
+      content: sql`${content}`,
+      startsAt: sql`${startsAt}`,
+      endsAt: sql`${endsAt}`,
+      allDay: sql`${allDay}`,
+      publishedAt: sql`${publishedAt}`,
+      updatedAt: sql`${now}`,
+      text: sql`${text}`,
     })
     .where(eq(t.announcements.id, id))
-    .returning({ id: t.announcements.id });
+    .returning({ id: t.announcements.id }),
+);

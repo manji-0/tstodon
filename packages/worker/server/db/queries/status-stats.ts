@@ -1,7 +1,7 @@
-import { inJsonList, qb } from "../builder";
+import { inJsonList, qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const statusStatsByIdsJson = (idsJson: string) =>
+export const statusStatsByIdsJson = statement<[idsJson: string]>((idsJson) =>
   qb
     .select({
       status_id: t.statusStats.statusId,
@@ -11,4 +11,5 @@ export const statusStatsByIdsJson = (idsJson: string) =>
       replies_count: t.statusStats.repliesCount,
     })
     .from(t.statusStats)
-    .where(inJsonList(t.statusStats.statusId, idsJson));
+    .where(inJsonList(t.statusStats.statusId, idsJson)),
+);

@@ -1,8 +1,10 @@
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const deleteAuthorizedApplicationTokens = (accountId: string, applicationId: string) =>
+export const deleteAuthorizedApplicationTokens = statement<
+  [accountId: string, applicationId: string]
+>((accountId, applicationId) =>
   qb
     .delete(t.oauthAccessTokens)
     .where(
@@ -11,30 +13,45 @@ export const deleteAuthorizedApplicationTokens = (accountId: string, application
         eq(t.oauthAccessTokens.applicationId, applicationId),
         isNull(t.oauthAccessTokens.webSessionId),
       ),
-    );
+    ),
+);
 
-export const deleteOauthAccessToken = (tokenHash: string, applicationId: string) =>
-  qb
-    .delete(t.oauthAccessTokens)
-    .where(
-      and(
-        eq(t.oauthAccessTokens.tokenHash, tokenHash),
-        eq(t.oauthAccessTokens.applicationId, applicationId),
+export const deleteOauthAccessToken = statement<[tokenHash: string, applicationId: string]>(
+  (tokenHash, applicationId) =>
+    qb
+      .delete(t.oauthAccessTokens)
+      .where(
+        and(
+          eq(t.oauthAccessTokens.tokenHash, tokenHash),
+          eq(t.oauthAccessTokens.applicationId, applicationId),
+        ),
       ),
-    );
+);
 
-export const ensureWebAccessToken = (
-  id: string,
-  tokenHash: string,
-  applicationId: string,
-  accountId: string,
-  scopes: string,
-  webSessionId: string,
-  createdAt: string,
-) => sql`INSERT OR IGNORE INTO ${t.oauthAccessTokens} (id, token_hash, application_id, account_id, scopes, web_session_id, created_at)
-VALUES (${id}, ${tokenHash}, ${applicationId}, ${accountId}, ${scopes}, ${webSessionId}, ${createdAt})`;
+export const ensureWebAccessToken = statement<
+  [
+    id: string,
+    tokenHash: string,
+    applicationId: string,
+    accountId: string,
+    scopes: string,
+    webSessionId: string,
+    createdAt: string,
+  ]
+>(
+  (
+    id,
+    tokenHash,
+    applicationId,
+    accountId,
+    scopes,
+    webSessionId,
+    createdAt,
+  ) => sql`INSERT OR IGNORE INTO ${t.oauthAccessTokens} (id, token_hash, application_id, account_id, scopes, web_session_id, created_at)
+VALUES (${id}, ${tokenHash}, ${applicationId}, ${accountId}, ${scopes}, ${webSessionId}, ${createdAt})`,
+);
 
-export const findAccessTokenAccount = (tokenHash: string) =>
+export const findAccessTokenAccount = statement<[tokenHash: string]>((tokenHash) =>
   qb
     .select({
       token_id: sql`${t.oauthAccessTokens.id}`.as("token_id"),
@@ -74,16 +91,19 @@ export const findAccessTokenAccount = (tokenHash: string) =>
         isNull(t.accountMoves.cancelledAt),
       ),
     )
-    .where(eq(t.oauthAccessTokens.tokenHash, tokenHash));
+    .where(eq(t.oauthAccessTokens.tokenHash, tokenHash)),
+);
 
-export const insertOauthAccessToken = (
-  id: string,
-  tokenHash: string,
-  applicationId: string,
-  accountId: string,
-  scopes: string,
-  createdAt: string,
-) =>
+export const insertOauthAccessToken = statement<
+  [
+    id: string,
+    tokenHash: string,
+    applicationId: string,
+    accountId: string,
+    scopes: string,
+    createdAt: string,
+  ]
+>((id, tokenHash, applicationId, accountId, scopes, createdAt) =>
   qb.insert(t.oauthAccessTokens).values({
     id: id,
     tokenHash: tokenHash,
@@ -91,13 +111,14 @@ export const insertOauthAccessToken = (
     accountId: sql`NULLIF(${accountId}, '')`,
     scopes: scopes,
     createdAt: createdAt,
-  });
+  }),
+);
 
 /**
  * The tokens an account gave to apps. The web app's own tokens
  * (`web_session_id`) belong to browser sessions and are not apps.
  */
-export const listAuthorizedApplicationTokens = (accountId: string) =>
+export const listAuthorizedApplicationTokens = statement<[accountId: string]>((accountId) =>
   qb
     .select({
       application_id: t.oauthAccessTokens.applicationId,
@@ -111,4 +132,5 @@ export const listAuthorizedApplicationTokens = (accountId: string) =>
     .where(
       and(eq(t.oauthAccessTokens.accountId, accountId), isNull(t.oauthAccessTokens.webSessionId)),
     )
-    .orderBy(desc(t.oauthAccessTokens.createdAt), asc(t.oauthAccessTokens.id));
+    .orderBy(desc(t.oauthAccessTokens.createdAt), asc(t.oauthAccessTokens.id)),
+);

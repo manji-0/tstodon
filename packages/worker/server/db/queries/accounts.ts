@@ -1,13 +1,15 @@
 import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from "drizzle-orm";
-import { inJsonList, qb } from "../builder";
+import { inJsonList, qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const countAccounts = () => qb.select({ count: sql`COUNT(*)`.as("count") }).from(t.accounts);
+export const countAccounts = statement<[]>(() =>
+  qb.select({ count: sql`COUNT(*)`.as("count") }).from(t.accounts),
+);
 
 /**
  * The number of rows searchAccounts lists.
  */
-export const countSearchAccounts = (term: string) =>
+export const countSearchAccounts = statement<[term: string]>((term) =>
   qb
     .select({ count: sql`COUNT(*)`.as("count") })
     .from(t.accounts)
@@ -20,45 +22,31 @@ export const countSearchAccounts = (term: string) =>
         sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_flags WHERE pending <> 0)`,
         sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_moderation WHERE moderation = 'Suspended')`,
       ),
-    );
+    ),
+);
 
-export const deleteAccount = (id: string) =>
-  qb.delete(t.accounts).where(eq(t.accounts.id, id)).returning({ id: t.accounts.id });
+export const deleteAccount = statement<[id: string]>((id) =>
+  qb.delete(t.accounts).where(eq(t.accounts.id, id)).returning({ id: t.accounts.id }),
+);
 
-export const emailDomainAccountHistory = (domain: string, since: string) =>
-  qb
-    .select({
-      day: sql`substr(${t.accounts.createdAt}, 1, 10)`.as("day"),
-      accounts: sql`COUNT(*)`.as("accounts"),
-    })
-    .from(t.accounts)
-    .where(
-      and(
-        sql`substr(${t.accounts.accessEmail}, instr(${t.accounts.accessEmail}, '@') + 1) = ${domain}`,
-        gte(t.accounts.createdAt, since),
-      ),
-    )
-    .groupBy(sql`day`);
+export const emailDomainAccountHistory = statement<[domain: string, since: string]>(
+  (domain, since) =>
+    qb
+      .select({
+        day: sql`substr(${t.accounts.createdAt}, 1, 10)`.as("day"),
+        accounts: sql`COUNT(*)`.as("accounts"),
+      })
+      .from(t.accounts)
+      .where(
+        and(
+          sql`substr(${t.accounts.accessEmail}, instr(${t.accounts.accessEmail}, '@') + 1) = ${domain}`,
+          gte(t.accounts.createdAt, since),
+        ),
+      )
+      .groupBy(sql`day`),
+);
 
-export const findAccountByAuthUserId = (authUserId: string) =>
-  qb
-    .select({
-      id: t.accounts.id,
-      username: t.accounts.username,
-      access_email: t.accounts.accessEmail,
-      display_name: t.accounts.displayName,
-      locked: t.accounts.locked,
-      default_post_visibility: t.accounts.defaultPostVisibility,
-      default_quote_policy: t.accounts.defaultQuotePolicy,
-      public_key_pem: t.accounts.publicKeyPem,
-      private_key_jwk: t.accounts.privateKeyJwk,
-      created_at: t.accounts.createdAt,
-      bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
-    })
-    .from(t.accounts)
-    .where(eq(t.accounts.authUserId, authUserId));
-
-export const findAccountByEmail = (email: string) =>
+export const findAccountByAuthUserId = statement<[authUserId: string]>((authUserId) =>
   qb
     .select({
       id: t.accounts.id,
@@ -74,9 +62,10 @@ export const findAccountByEmail = (email: string) =>
       bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
     })
     .from(t.accounts)
-    .where(eq(t.accounts.accessEmail, email));
+    .where(eq(t.accounts.authUserId, authUserId)),
+);
 
-export const findAccountById = (id: string) =>
+export const findAccountByEmail = statement<[email: string]>((email) =>
   qb
     .select({
       id: t.accounts.id,
@@ -92,12 +81,32 @@ export const findAccountById = (id: string) =>
       bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
     })
     .from(t.accounts)
-    .where(eq(t.accounts.id, id));
+    .where(eq(t.accounts.accessEmail, email)),
+);
+
+export const findAccountById = statement<[id: string]>((id) =>
+  qb
+    .select({
+      id: t.accounts.id,
+      username: t.accounts.username,
+      access_email: t.accounts.accessEmail,
+      display_name: t.accounts.displayName,
+      locked: t.accounts.locked,
+      default_post_visibility: t.accounts.defaultPostVisibility,
+      default_quote_policy: t.accounts.defaultQuotePolicy,
+      public_key_pem: t.accounts.publicKeyPem,
+      private_key_jwk: t.accounts.privateKeyJwk,
+      created_at: t.accounts.createdAt,
+      bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
+    })
+    .from(t.accounts)
+    .where(eq(t.accounts.id, id)),
+);
 
 /**
  * The account with id $1, else the one with username $2.
  */
-export const findAccountByIdOrUsername = (id: string, username: string) =>
+export const findAccountByIdOrUsername = statement<[id: string, username: string]>((id, username) =>
   qb
     .select({
       id: t.accounts.id,
@@ -115,9 +124,10 @@ export const findAccountByIdOrUsername = (id: string, username: string) =>
     .from(t.accounts)
     .where(or(eq(t.accounts.id, id), eq(t.accounts.username, username)))
     .orderBy(desc(sql`${t.accounts.id} = ${id}`))
-    .limit(1);
+    .limit(1),
+);
 
-export const findAccountByUsername = (username: string) =>
+export const findAccountByUsername = statement<[username: string]>((username) =>
   qb
     .select({
       id: t.accounts.id,
@@ -133,15 +143,17 @@ export const findAccountByUsername = (username: string) =>
       bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
     })
     .from(t.accounts)
-    .where(eq(t.accounts.username, username));
+    .where(eq(t.accounts.username, username)),
+);
 
-export const findAccountSignIn = (accountId: string) =>
+export const findAccountSignIn = statement<[accountId: string]>((accountId) =>
   qb
     .select({ current_sign_in_at: t.accounts.currentSignInAt })
     .from(t.accounts)
-    .where(eq(t.accounts.id, accountId));
+    .where(eq(t.accounts.id, accountId)),
+);
 
-export const findAccountsByIdsJson = (idsJson: string) =>
+export const findAccountsByIdsJson = statement<[idsJson: string]>((idsJson) =>
   qb
     .select({
       id: t.accounts.id,
@@ -157,9 +169,10 @@ export const findAccountsByIdsJson = (idsJson: string) =>
       bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
     })
     .from(t.accounts)
-    .where(inJsonList(t.accounts.id, idsJson));
+    .where(inJsonList(t.accounts.id, idsJson)),
+);
 
-export const findAccountsByUsernamesJson = (usernamesJson: string) =>
+export const findAccountsByUsernamesJson = statement<[usernamesJson: string]>((usernamesJson) =>
   qb
     .select({
       id: t.accounts.id,
@@ -175,42 +188,62 @@ export const findAccountsByUsernamesJson = (usernamesJson: string) =>
       bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
     })
     .from(t.accounts)
-    .where(inJsonList(t.accounts.username, usernamesJson));
+    .where(inJsonList(t.accounts.username, usernamesJson)),
+);
 
-export const insertAccount = (
-  id: string,
-  username: string,
-  accessEmail: string,
-  displayName: string,
-  locked: number,
-  defaultPostVisibility: string,
-  defaultQuotePolicy: string,
-  publicKeyPem: string,
-  privateKeyJwk: string,
-  createdAt: string,
-  updatedAt: string,
-  bioText: string,
-) =>
-  qb.insert(t.accounts).values({
-    id: id,
-    username: username,
-    accessEmail: accessEmail,
-    displayName: displayName,
-    locked: locked,
-    defaultPostVisibility: defaultPostVisibility,
-    defaultQuotePolicy: defaultQuotePolicy,
-    publicKeyPem: publicKeyPem,
-    privateKeyJwk: privateKeyJwk,
-    createdAt: createdAt,
-    updatedAt: updatedAt,
-    bioText: bioText,
-  });
+export const insertAccount = statement<
+  [
+    id: string,
+    username: string,
+    accessEmail: string,
+    displayName: string,
+    locked: number,
+    defaultPostVisibility: string,
+    defaultQuotePolicy: string,
+    publicKeyPem: string,
+    privateKeyJwk: string,
+    createdAt: string,
+    updatedAt: string,
+    bioText: string,
+  ]
+>(
+  (
+    id,
+    username,
+    accessEmail,
+    displayName,
+    locked,
+    defaultPostVisibility,
+    defaultQuotePolicy,
+    publicKeyPem,
+    privateKeyJwk,
+    createdAt,
+    updatedAt,
+    bioText,
+  ) =>
+    qb.insert(t.accounts).values({
+      id: id,
+      username: username,
+      accessEmail: accessEmail,
+      displayName: displayName,
+      locked: locked,
+      defaultPostVisibility: defaultPostVisibility,
+      defaultQuotePolicy: defaultQuotePolicy,
+      publicKeyPem: publicKeyPem,
+      privateKeyJwk: privateKeyJwk,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      bioText: bioText,
+    }),
+);
 
 /**
  * The next page of local accounts, by id after `afterId`, whose key pair was
  * not replaced since `before` (when the bulk rotation started).
  */
-export const listAccountsDueKeyRotation = (afterId: string, before: string, limit: number) =>
+export const listAccountsDueKeyRotation = statement<
+  [afterId: string, before: string, limit: number]
+>((afterId, before, limit) =>
   qb
     .select({ id: t.accounts.id })
     .from(t.accounts)
@@ -221,75 +254,81 @@ export const listAccountsDueKeyRotation = (afterId: string, before: string, limi
       ),
     )
     .orderBy(asc(t.accounts.id))
-    .limit(limit);
+    .limit(limit),
+);
 
 /**
  * Local accounts whose Better Auth user holds the admin role (roles are comma-separated).
  */
-export const listAdminAccountIds = () =>
+export const listAdminAccountIds = statement<[]>(() =>
   qb
     .select({ id: t.accounts.id })
     .from(t.accounts)
     .innerJoin(t.user, eq(t.user.id, t.accounts.authUserId))
     .where(sql`(',' || REPLACE(${t.user.role}, ' ', '') || ',') LIKE '%,admin,%'`)
-    .orderBy(asc(t.accounts.id));
+    .orderBy(asc(t.accounts.id)),
+);
 
-export const listDirectoryAccountsByActive = (limit: number, offset: number) =>
-  qb
-    .select({
-      id: t.accounts.id,
-      username: t.accounts.username,
-      access_email: t.accounts.accessEmail,
-      display_name: t.accounts.displayName,
-      locked: t.accounts.locked,
-      default_post_visibility: t.accounts.defaultPostVisibility,
-      default_quote_policy: t.accounts.defaultQuotePolicy,
-      public_key_pem: t.accounts.publicKeyPem,
-      private_key_jwk: t.accounts.privateKeyJwk,
-      created_at: t.accounts.createdAt,
-      bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
-    })
-    .from(t.accounts)
-    .where(
-      and(
-        sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_moderation)`,
-        sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_flags WHERE pending <> 0)`,
-      ),
-    )
-    .orderBy(
-      desc(sql`(SELECT COUNT(*) FROM statuses s WHERE s.account_id = ${t.accounts.id})`),
-      desc(t.accounts.createdAt),
-    )
-    .limit(limit)
-    .offset(offset);
+export const listDirectoryAccountsByActive = statement<[limit: number, offset: number]>(
+  (limit, offset) =>
+    qb
+      .select({
+        id: t.accounts.id,
+        username: t.accounts.username,
+        access_email: t.accounts.accessEmail,
+        display_name: t.accounts.displayName,
+        locked: t.accounts.locked,
+        default_post_visibility: t.accounts.defaultPostVisibility,
+        default_quote_policy: t.accounts.defaultQuotePolicy,
+        public_key_pem: t.accounts.publicKeyPem,
+        private_key_jwk: t.accounts.privateKeyJwk,
+        created_at: t.accounts.createdAt,
+        bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
+      })
+      .from(t.accounts)
+      .where(
+        and(
+          sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_moderation)`,
+          sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_flags WHERE pending <> 0)`,
+        ),
+      )
+      .orderBy(
+        desc(sql`(SELECT COUNT(*) FROM statuses s WHERE s.account_id = ${t.accounts.id})`),
+        desc(t.accounts.createdAt),
+      )
+      .limit(limit)
+      .offset(offset),
+);
 
-export const listDirectoryAccountsByNew = (limit: number, offset: number) =>
-  qb
-    .select({
-      id: t.accounts.id,
-      username: t.accounts.username,
-      access_email: t.accounts.accessEmail,
-      display_name: t.accounts.displayName,
-      locked: t.accounts.locked,
-      default_post_visibility: t.accounts.defaultPostVisibility,
-      default_quote_policy: t.accounts.defaultQuotePolicy,
-      public_key_pem: t.accounts.publicKeyPem,
-      private_key_jwk: t.accounts.privateKeyJwk,
-      created_at: t.accounts.createdAt,
-      bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
-    })
-    .from(t.accounts)
-    .where(
-      and(
-        sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_moderation)`,
-        sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_flags WHERE pending <> 0)`,
-      ),
-    )
-    .orderBy(desc(t.accounts.createdAt))
-    .limit(limit)
-    .offset(offset);
+export const listDirectoryAccountsByNew = statement<[limit: number, offset: number]>(
+  (limit, offset) =>
+    qb
+      .select({
+        id: t.accounts.id,
+        username: t.accounts.username,
+        access_email: t.accounts.accessEmail,
+        display_name: t.accounts.displayName,
+        locked: t.accounts.locked,
+        default_post_visibility: t.accounts.defaultPostVisibility,
+        default_quote_policy: t.accounts.defaultQuotePolicy,
+        public_key_pem: t.accounts.publicKeyPem,
+        private_key_jwk: t.accounts.privateKeyJwk,
+        created_at: t.accounts.createdAt,
+        bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
+      })
+      .from(t.accounts)
+      .where(
+        and(
+          sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_moderation)`,
+          sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_flags WHERE pending <> 0)`,
+        ),
+      )
+      .orderBy(desc(t.accounts.createdAt))
+      .limit(limit)
+      .offset(offset),
+);
 
-export const listLocalAccountModerations = (idsJson: string) =>
+export const listLocalAccountModerations = statement<[idsJson: string]>((idsJson) =>
   qb
     .select({
       account_id: sql`${t.accounts.id}`.as("account_id"),
@@ -301,66 +340,68 @@ export const listLocalAccountModerations = (idsJson: string) =>
     .from(t.accounts)
     .leftJoin(t.accountModeration, eq(t.accountModeration.accountId, t.accounts.id))
     .leftJoin(t.accountFlags, eq(t.accountFlags.accountId, t.accounts.id))
-    .where(inJsonList(t.accounts.id, idsJson));
+    .where(inJsonList(t.accounts.id, idsJson)),
+);
 
 /**
  * Replace a local account's key pair; returns the row when the account exists.
  */
-export const rotateAccountKeys = (
-  accountId: string,
-  publicKeyPem: string,
-  privateKeyJwk: string,
-  rotatedAt: string,
-) =>
+export const rotateAccountKeys = statement<
+  [accountId: string, publicKeyPem: string, privateKeyJwk: string, rotatedAt: string]
+>((accountId, publicKeyPem, privateKeyJwk, rotatedAt) =>
   qb
     .update(t.accounts)
-    .set({ publicKeyPem: publicKeyPem, privateKeyJwk: privateKeyJwk, keyRotatedAt: rotatedAt })
+    .set({
+      publicKeyPem: sql`${publicKeyPem}`,
+      privateKeyJwk: sql`${privateKeyJwk}`,
+      keyRotatedAt: sql`${rotatedAt}`,
+    })
     .where(eq(t.accounts.id, accountId))
-    .returning({ id: t.accounts.id });
+    .returning({ id: t.accounts.id }),
+);
 
 /**
  * The rows account search may list, so OFFSET counts listed accounts: not
  * pending approval, and not suspended (`searchableLocalAccounts`).
  */
-export const searchAccounts = (term: string, limit: number, offset: number) =>
-  qb
-    .select({
-      id: t.accounts.id,
-      username: t.accounts.username,
-      access_email: t.accounts.accessEmail,
-      display_name: t.accounts.displayName,
-      locked: t.accounts.locked,
-      default_post_visibility: t.accounts.defaultPostVisibility,
-      default_quote_policy: t.accounts.defaultQuotePolicy,
-      public_key_pem: t.accounts.publicKeyPem,
-      private_key_jwk: t.accounts.privateKeyJwk,
-      created_at: t.accounts.createdAt,
-      bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
-    })
-    .from(t.accounts)
-    .where(
-      and(
-        or(
-          sql`instr(lower(${t.accounts.username}), lower(${term})) > 0`,
-          sql`instr(lower(${t.accounts.displayName}), lower(${term})) > 0`,
+export const searchAccounts = statement<[term: string, limit: number, offset: number]>(
+  (term, limit, offset) =>
+    qb
+      .select({
+        id: t.accounts.id,
+        username: t.accounts.username,
+        access_email: t.accounts.accessEmail,
+        display_name: t.accounts.displayName,
+        locked: t.accounts.locked,
+        default_post_visibility: t.accounts.defaultPostVisibility,
+        default_quote_policy: t.accounts.defaultQuotePolicy,
+        public_key_pem: t.accounts.publicKeyPem,
+        private_key_jwk: t.accounts.privateKeyJwk,
+        created_at: t.accounts.createdAt,
+        bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
+      })
+      .from(t.accounts)
+      .where(
+        and(
+          or(
+            sql`instr(lower(${t.accounts.username}), lower(${term})) > 0`,
+            sql`instr(lower(${t.accounts.displayName}), lower(${term})) > 0`,
+          ),
+          sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_flags WHERE pending <> 0)`,
+          sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_moderation WHERE moderation = 'Suspended')`,
         ),
-        sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_flags WHERE pending <> 0)`,
-        sql`${t.accounts.id} NOT IN (SELECT account_id FROM account_moderation WHERE moderation = 'Suspended')`,
-      ),
-    )
-    .orderBy(asc(t.accounts.username))
-    .limit(limit)
-    .offset(offset);
+      )
+      .orderBy(asc(t.accounts.username))
+      .limit(limit)
+      .offset(offset),
+);
 
 /**
  * searchAccounts, kept to the accounts $2 follows (`following=true`).
  */
-export const searchFollowedAccounts = (
-  term: string,
-  followerAccountId: string,
-  limit: number,
-  offset: number,
-) =>
+export const searchFollowedAccounts = statement<
+  [term: string, followerAccountId: string, limit: number, offset: number]
+>((term, followerAccountId, limit, offset) =>
   qb
     .select({
       id: t.accounts.id,
@@ -389,17 +430,25 @@ export const searchFollowedAccounts = (
     )
     .orderBy(asc(t.accounts.username))
     .limit(limit)
-    .offset(offset);
+    .offset(offset),
+);
 
-export const setAccountAuthUser = (accountId: string, authUserId: string) =>
-  qb.update(t.accounts).set({ authUserId: authUserId }).where(eq(t.accounts.id, accountId));
+export const setAccountAuthUser = statement<[accountId: string, authUserId: string]>(
+  (accountId, authUserId) =>
+    qb
+      .update(t.accounts)
+      .set({ authUserId: sql`${authUserId}` })
+      .where(eq(t.accounts.id, accountId)),
+);
 
-export const setAccountLocked = (locked: number, accountId: string) =>
-  qb
-    .update(t.accounts)
-    .set({ locked: locked })
-    .where(eq(t.accounts.id, accountId))
-    .returning({ id: t.accounts.id });
+export const setAccountLocked = statement<[locked: number, accountId: string]>(
+  (locked, accountId) =>
+    qb
+      .update(t.accounts)
+      .set({ locked: sql`${locked}` })
+      .where(eq(t.accounts.id, accountId))
+      .returning({ id: t.accounts.id }),
+);
 
 /**
  * Mastodon's `update_sign_in!`: a sign-in at `$4` (empty when the request
@@ -407,20 +456,22 @@ export const setAccountLocked = (locked: number, accountId: string) =>
  * moves it to `$2` when it is unset or older than `$3`, 24 hours before
  * (`UserTrackingConcern`). A row that neither moves is not written.
  */
-export const touchAccountSignIn = (
-  accountId: string,
-  now: string,
-  dueBefore: string,
-  signedInAt: string,
-) => sql`UPDATE ${t.accounts} SET current_sign_in_at = CASE
+export const touchAccountSignIn = statement<
+  [accountId: string, now: string, dueBefore: string, signedInAt: string]
+>(
+  (accountId, now, dueBefore, signedInAt) => sql`UPDATE ${t.accounts} SET current_sign_in_at = CASE
     WHEN MAX(COALESCE(current_sign_in_at, ''), ${signedInAt}) < ${dueBefore} THEN ${now}
     ELSE MAX(COALESCE(current_sign_in_at, ''), ${signedInAt})
   END
 WHERE id = ${accountId}
-  AND (COALESCE(current_sign_in_at, '') < ${dueBefore} OR COALESCE(current_sign_in_at, '') < ${signedInAt})`;
+  AND (COALESCE(current_sign_in_at, '') < ${dueBefore} OR COALESCE(current_sign_in_at, '') < ${signedInAt})`,
+);
 
-export const updateAccountProfile = (displayName: string, updatedAt: string, accountId: string) =>
+export const updateAccountProfile = statement<
+  [displayName: string, updatedAt: string, accountId: string]
+>((displayName, updatedAt, accountId) =>
   qb
     .update(t.accounts)
-    .set({ displayName: displayName, updatedAt: updatedAt })
-    .where(eq(t.accounts.id, accountId));
+    .set({ displayName: sql`${displayName}`, updatedAt: sql`${updatedAt}` })
+    .where(eq(t.accounts.id, accountId)),
+);

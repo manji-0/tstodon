@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
-import { inJsonList, literal, qb } from "../builder";
+import { inJsonList, literal, qb, statement } from "../builder";
 import * as t from "../schema";
 
 /**
@@ -7,17 +7,20 @@ import * as t from "../schema";
  * so concurrent failed verifications refetch it once per window. Returns the
  * row when this claim took it.
  */
-export const claimRemoteActorKeyRefetch = (actorUri: string, before: string, now: string) =>
+export const claimRemoteActorKeyRefetch = statement<
+  [actorUri: string, before: string, now: string]
+>((actorUri, before, now) =>
   qb
     .update(t.remoteActors)
-    .set({ keyRefetchedAt: now })
+    .set({ keyRefetchedAt: sql`${now}` })
     .where(
       and(
         eq(t.remoteActors.actorUri, actorUri),
         sql`coalesce(${t.remoteActors.keyRefetchedAt}, '') <= ${before}`,
       ),
     )
-    .returning({ actor_uri: t.remoteActors.actorUri });
+    .returning({ actor_uri: t.remoteActors.actorUri }),
+);
 
 /**
  * Mark the actor tried now when it is due (as `listStaleRemoteActorUris`
@@ -25,39 +28,41 @@ export const claimRemoteActorKeyRefetch = (actorUri: string, before: string, now
  * refresh it once, and an actor whose servers do not answer is tried again
  * only a day later. Returns the row when this claim took it.
  */
-export const claimRemoteActorRefresh = (actorUri: string, before: string, now: string) =>
-  qb
-    .update(t.remoteActors)
-    .set({ refreshAttemptedAt: now })
-    .where(
-      and(
-        eq(t.remoteActors.actorUri, actorUri),
-        sql`max(coalesce(${t.remoteActors.lastWebfingeredAt}, ${t.remoteActors.fetchedAt}), coalesce(${t.remoteActors.refreshAttemptedAt}, '')) <= ${before}`,
-      ),
-    )
-    .returning({ actor_uri: t.remoteActors.actorUri });
+export const claimRemoteActorRefresh = statement<[actorUri: string, before: string, now: string]>(
+  (actorUri, before, now) =>
+    qb
+      .update(t.remoteActors)
+      .set({ refreshAttemptedAt: sql`${now}` })
+      .where(
+        and(
+          eq(t.remoteActors.actorUri, actorUri),
+          sql`max(coalesce(${t.remoteActors.lastWebfingeredAt}, ${t.remoteActors.fetchedAt}), coalesce(${t.remoteActors.refreshAttemptedAt}, '')) <= ${before}`,
+        ),
+      )
+      .returning({ actor_uri: t.remoteActors.actorUri }),
+);
 
-export const claimRemoteOutboxBackfill = (
-  claimedAt: string,
-  actorUri: string,
-  staleBefore: string,
-) =>
+export const claimRemoteOutboxBackfill = statement<
+  [claimedAt: string, actorUri: string, staleBefore: string]
+>((claimedAt, actorUri, staleBefore) =>
   qb
     .update(t.remoteActors)
-    .set({ outboxFetchedAt: claimedAt })
+    .set({ outboxFetchedAt: sql`${claimedAt}` })
     .where(
       and(
         eq(t.remoteActors.actorUri, actorUri),
         or(isNull(t.remoteActors.outboxFetchedAt), lt(t.remoteActors.outboxFetchedAt, staleBefore)),
       ),
     )
-    .returning({ actor_uri: t.remoteActors.actorUri });
+    .returning({ actor_uri: t.remoteActors.actorUri }),
+);
 
-export const deleteRemoteActor = (actorUri: string) =>
+export const deleteRemoteActor = statement<[actorUri: string]>((actorUri) =>
   qb
     .delete(t.remoteActors)
     .where(eq(t.remoteActors.actorUri, actorUri))
-    .returning({ actor_uri: t.remoteActors.actorUri });
+    .returning({ actor_uri: t.remoteActors.actorUri }),
+);
 
 /**
  * WebFinger now confirms `username@domain` for `actorUri` (or the handle's
@@ -73,7 +78,9 @@ export const deleteRemoteActor = (actorUri: string) =>
  * parser's, for a row cached before that check, whose `uri_authority` may
  * carry userinfo or a default port), and the confirmed row wins lookups.
  */
-export const demoteRemoteActorHandle = (username: string, domain: string, actorUri: string) =>
+export const demoteRemoteActorHandle = statement<
+  [username: string, domain: string, actorUri: string]
+>((username, domain, actorUri) =>
   qb
     .update(t.remoteActors)
     .set({ domain: sql`lower(${t.remoteActors.uriAuthority})`, lastWebfingeredAt: null })
@@ -84,64 +91,69 @@ export const demoteRemoteActorHandle = (username: string, domain: string, actorU
         ne(t.remoteActors.actorUri, actorUri),
         isNotNull(t.remoteActors.lastWebfingeredAt),
       ),
-    );
+    ),
+);
 
 /**
  * The actors the account blocks by either host, as `findActorDomainBlock` decides one.
  */
-export const findActorDomainBlocksJson = (accountId: string, actorUrisJson: string) =>
-  qb
-    .select({ actor_uri: t.remoteActors.actorUri })
-    .from(t.remoteActors)
-    .where(
-      and(
-        inJsonList(t.remoteActors.actorUri, actorUrisJson),
-        sql`EXISTS (
+export const findActorDomainBlocksJson = statement<[accountId: string, actorUrisJson: string]>(
+  (accountId, actorUrisJson) =>
+    qb
+      .select({ actor_uri: t.remoteActors.actorUri })
+      .from(t.remoteActors)
+      .where(
+        and(
+          inJsonList(t.remoteActors.actorUri, actorUrisJson),
+          sql`EXISTS (
     SELECT 1 FROM account_domain_blocks adb
     WHERE adb.account_id = ${accountId} AND adb.domain IN (${t.remoteActors.host}, ${t.remoteActors.uriHost})
   )`,
+        ),
       ),
-    );
+);
 
 /**
  * Handles are not unique: the row WebFinger confirmed last wins, then the
  * latest fetch, then the URI, so the answer never depends on row order.
  */
-export const findRemoteActorByHandle = (username: string, domain: string) =>
-  qb
-    .select({
-      actor_uri: t.remoteActors.actorUri,
-      username: t.remoteActors.username,
-      domain: t.remoteActors.domain,
-      inbox_uri: t.remoteActors.inboxUri,
-      shared_inbox_uri: t.remoteActors.sharedInboxUri,
-      display_name: t.remoteActors.displayName,
-      profile_json: t.remoteActors.profileJson,
-      moved_to: t.remoteActors.movedTo,
-      outbox_uri: t.remoteActors.outboxUri,
-      featured_uri: t.remoteActors.featuredUri,
-      featured_tags_uri: t.remoteActors.featuredTagsUri,
-      followers_uri: t.remoteActors.followersUri,
-      following_uri: t.remoteActors.followingUri,
-      fetched_at: t.remoteActors.fetchedAt,
-      last_webfingered_at: t.remoteActors.lastWebfingeredAt,
-    })
-    .from(t.remoteActors)
-    .where(
-      and(
-        sql`lower(${t.remoteActors.username}) = lower(${username})`,
-        sql`lower(${t.remoteActors.domain}) = lower(${domain})`,
-      ),
-    )
-    .orderBy(
-      asc(sql`${t.remoteActors.lastWebfingeredAt} IS NULL`),
-      desc(t.remoteActors.lastWebfingeredAt),
-      desc(t.remoteActors.fetchedAt),
-      asc(t.remoteActors.actorUri),
-    )
-    .limit(1);
+export const findRemoteActorByHandle = statement<[username: string, domain: string]>(
+  (username, domain) =>
+    qb
+      .select({
+        actor_uri: t.remoteActors.actorUri,
+        username: t.remoteActors.username,
+        domain: t.remoteActors.domain,
+        inbox_uri: t.remoteActors.inboxUri,
+        shared_inbox_uri: t.remoteActors.sharedInboxUri,
+        display_name: t.remoteActors.displayName,
+        profile_json: t.remoteActors.profileJson,
+        moved_to: t.remoteActors.movedTo,
+        outbox_uri: t.remoteActors.outboxUri,
+        featured_uri: t.remoteActors.featuredUri,
+        featured_tags_uri: t.remoteActors.featuredTagsUri,
+        followers_uri: t.remoteActors.followersUri,
+        following_uri: t.remoteActors.followingUri,
+        fetched_at: t.remoteActors.fetchedAt,
+        last_webfingered_at: t.remoteActors.lastWebfingeredAt,
+      })
+      .from(t.remoteActors)
+      .where(
+        and(
+          sql`lower(${t.remoteActors.username}) = lower(${username})`,
+          sql`lower(${t.remoteActors.domain}) = lower(${domain})`,
+        ),
+      )
+      .orderBy(
+        asc(sql`${t.remoteActors.lastWebfingeredAt} IS NULL`),
+        desc(t.remoteActors.lastWebfingeredAt),
+        desc(t.remoteActors.fetchedAt),
+        asc(t.remoteActors.actorUri),
+      )
+      .limit(1),
+);
 
-export const findRemoteActorByUri = (actorUri: string) =>
+export const findRemoteActorByUri = statement<[actorUri: string]>((actorUri) =>
   qb
     .select({
       actor_uri: t.remoteActors.actorUri,
@@ -161,16 +173,18 @@ export const findRemoteActorByUri = (actorUri: string) =>
       last_webfingered_at: t.remoteActors.lastWebfingeredAt,
     })
     .from(t.remoteActors)
-    .where(eq(t.remoteActors.actorUri, actorUri));
+    .where(eq(t.remoteActors.actorUri, actorUri)),
+);
 
 /**
  * `handlesJson` lists `[username, domain]` pairs, compared without case. As
  * in findRemoteActorByHandle, the row WebFinger confirmed last answers for a
  * handle that several rows share.
  */
-export const findRemoteActorsByHandlesJson = (
-  handlesJson: string,
-) => sql`SELECT actor_uri, username, domain, inbox_uri, shared_inbox_uri, display_name, profile_json, moved_to, outbox_uri, featured_uri, featured_tags_uri, followers_uri, following_uri, fetched_at, last_webfingered_at
+export const findRemoteActorsByHandlesJson = statement<[handlesJson: string]>(
+  (
+    handlesJson,
+  ) => sql`SELECT actor_uri, username, domain, inbox_uri, shared_inbox_uri, display_name, profile_json, moved_to, outbox_uri, featured_uri, featured_tags_uri, followers_uri, following_uri, fetched_at, last_webfingered_at
 FROM (
   SELECT actor_uri, username, domain, inbox_uri, shared_inbox_uri, display_name, profile_json, moved_to, outbox_uri, featured_uri, featured_tags_uri, followers_uri, following_uri, fetched_at, last_webfingered_at,
     ROW_NUMBER() OVER (
@@ -182,9 +196,10 @@ FROM (
     ON lower(domain) = lower(json_extract(handle.value, '$[1]'))
     AND lower(username) = lower(json_extract(handle.value, '$[0]'))
 )
-WHERE handle_rank = 1`;
+WHERE handle_rank = 1`,
+);
 
-export const findRemoteActorsByUris = (urisJson: string) =>
+export const findRemoteActorsByUris = statement<[urisJson: string]>((urisJson) =>
   qb
     .select({
       actor_uri: t.remoteActors.actorUri,
@@ -204,7 +219,8 @@ export const findRemoteActorsByUris = (urisJson: string) =>
       last_webfingered_at: t.remoteActors.lastWebfingeredAt,
     })
     .from(t.remoteActors)
-    .where(inJsonList(t.remoteActors.actorUri, urisJson));
+    .where(inJsonList(t.remoteActors.actorUri, urisJson)),
+);
 
 /**
  * The inboxes beyond its followers' that may hold a copy of a local account,
@@ -213,11 +229,12 @@ export const findRemoteActorsByUris = (urisJson: string) =>
  * asked to follow since $2. A shared inbox stands for its actors. Leaves out
  * the actors an admin suspended.
  */
-export const listAccountReachInboxes = (
-  accountId: string,
-  since: string,
-  limit: number,
-) => sql`SELECT DISTINCT COALESCE(a.shared_inbox_uri, a.inbox_uri) AS inbox_uri
+export const listAccountReachInboxes = statement<[accountId: string, since: string, limit: number]>(
+  (
+    accountId,
+    since,
+    limit,
+  ) => sql`SELECT DISTINCT COALESCE(a.shared_inbox_uri, a.inbox_uri) AS inbox_uri
 FROM (
   SELECT reporter_actor_uri AS actor_uri FROM ${t.reports}
   WHERE target_account_id = ${accountId} AND reporter_actor_uri IS NOT NULL
@@ -232,7 +249,8 @@ FROM (
 ) i
 JOIN ${t.remoteActors} a ON a.actor_uri = i.actor_uri
 WHERE i.actor_uri NOT IN (SELECT actor_uri FROM ${t.remoteActorModeration} WHERE moderation = 'Suspended')
-LIMIT ${limit}`;
+LIMIT ${limit}`,
+);
 
 /**
  * The inboxes of the remote actors this server knows, one per shared inbox,
@@ -241,7 +259,7 @@ LIMIT ${limit}`;
  * (`uri_host`), or by a domain above either, is left out: delivery drops its
  * inbox, so it would take a slot under `limit` for nothing.
  */
-export const listKnownRemoteInboxes = (limit: number) =>
+export const listKnownRemoteInboxes = statement<[limit: number]>((limit) =>
   qb
     .select({
       inbox_uri: sql`COALESCE(${t.remoteActors.sharedInboxUri}, ${t.remoteActors.inboxUri})`.as(
@@ -254,20 +272,22 @@ export const listKnownRemoteInboxes = (limit: number) =>
 )`)
     .groupBy(sql`COALESCE(${t.remoteActors.sharedInboxUri}, ${t.remoteActors.inboxUri})`)
     .orderBy(desc(sql`MAX(${t.remoteActors.fetchedAt})`))
-    .limit(limit);
+    .limit(limit),
+);
 
-export const listPeerDomains = () =>
+export const listPeerDomains = statement<[]>(() =>
   qb
     .selectDistinct({ domain: sql`${t.remoteActors.host}`.as("domain") })
     .from(t.remoteActors)
     .where(ne(t.remoteActors.host, literal("")))
-    .orderBy(asc(sql`domain`));
+    .orderBy(asc(sql`domain`)),
+);
 
 /**
  * The actors that name a `featuredCollections` and were fetched since it
  * was last queued for reading, the longest waiting first.
  */
-export const listRemoteActorsDueCollectionSync = (limit: number) =>
+export const listRemoteActorsDueCollectionSync = statement<[limit: number]>((limit) =>
   qb
     .select({ actor_uri: t.remoteActors.actorUri, fetched_at: t.remoteActors.fetchedAt })
     .from(t.remoteActors)
@@ -281,13 +301,14 @@ export const listRemoteActorsDueCollectionSync = (limit: number) =>
       ),
     )
     .orderBy(asc(t.remoteActors.fetchedAt))
-    .limit(limit);
+    .limit(limit),
+);
 
 /**
  * The actors fetched since their profile's links were last looked at,
  * the longest waiting first.
  */
-export const listRemoteActorsDueLinkCheck = (limit: number) =>
+export const listRemoteActorsDueLinkCheck = statement<[limit: number]>((limit) =>
   qb
     .select({
       actor_uri: t.remoteActors.actorUri,
@@ -302,26 +323,29 @@ export const listRemoteActorsDueLinkCheck = (limit: number) =>
       ),
     )
     .orderBy(asc(t.remoteActors.fetchedAt))
-    .limit(limit);
+    .limit(limit),
+);
 
 /**
  * Oldest first by the later of its last confirmation (its fetch, when
  * WebFinger never confirmed it) and its last refresh attempt, read from
  * `idx_remote_actors_refresh_due` without sorting the stale rows.
  */
-export const listStaleRemoteActorUris = (before: string, limit: number) =>
-  qb
-    .select({ actor_uri: t.remoteActors.actorUri })
-    .from(t.remoteActors)
-    .where(
-      sql`max(coalesce(${t.remoteActors.lastWebfingeredAt}, ${t.remoteActors.fetchedAt}), coalesce(${t.remoteActors.refreshAttemptedAt}, '')) <= ${before}`,
-    )
-    .orderBy(
-      asc(
-        sql`max(coalesce(${t.remoteActors.lastWebfingeredAt}, ${t.remoteActors.fetchedAt}), coalesce(${t.remoteActors.refreshAttemptedAt}, ''))`,
-      ),
-    )
-    .limit(limit);
+export const listStaleRemoteActorUris = statement<[before: string, limit: number]>(
+  (before, limit) =>
+    qb
+      .select({ actor_uri: t.remoteActors.actorUri })
+      .from(t.remoteActors)
+      .where(
+        sql`max(coalesce(${t.remoteActors.lastWebfingeredAt}, ${t.remoteActors.fetchedAt}), coalesce(${t.remoteActors.refreshAttemptedAt}, '')) <= ${before}`,
+      )
+      .orderBy(
+        asc(
+          sql`max(coalesce(${t.remoteActors.lastWebfingeredAt}, ${t.remoteActors.fetchedAt}), coalesce(${t.remoteActors.refreshAttemptedAt}, ''))`,
+        ),
+      )
+      .limit(limit),
+);
 
 /**
  * The inboxes of the remote actors a status reached, as Mastodon's
@@ -334,11 +358,14 @@ export const listStaleRemoteActorUris = (before: string, limit: number) =>
  * nothing; $3 is the status's URI. A shared inbox stands for its actors.
  * Leaves out the actors an admin suspended.
  */
-export const listStatusReachInboxes = (
-  localStatusId: string,
-  remoteStatusId: string,
-  statusUri: string,
-) => sql`SELECT DISTINCT COALESCE(a.shared_inbox_uri, a.inbox_uri) AS inbox_uri
+export const listStatusReachInboxes = statement<
+  [localStatusId: string, remoteStatusId: string, statusUri: string]
+>(
+  (
+    localStatusId,
+    remoteStatusId,
+    statusUri,
+  ) => sql`SELECT DISTINCT COALESCE(a.shared_inbox_uri, a.inbox_uri) AS inbox_uri
 FROM (
   -- Nested, as D1 caps the terms of one compound SELECT.
   SELECT actor_uri FROM (
@@ -357,13 +384,14 @@ FROM (
   SELECT actor_uri FROM ${t.remoteStatuses} WHERE in_reply_to_uri = ${statusUri}
 ) i
 JOIN ${t.remoteActors} a ON a.actor_uri = i.actor_uri
-WHERE i.actor_uri NOT IN (SELECT actor_uri FROM ${t.remoteActorModeration} WHERE moderation = 'Suspended')`;
+WHERE i.actor_uri NOT IN (SELECT actor_uri FROM ${t.remoteActorModeration} WHERE moderation = 'Suspended')`,
+);
 
 /**
  * `syncedJson` lists `[actorUri, fetchedAt]` pairs: each actor is marked
  * only while it holds the version that was listed.
  */
-export const markRemoteActorCollectionsSynced = (syncedJson: string) =>
+export const markRemoteActorCollectionsSynced = statement<[syncedJson: string]>((syncedJson) =>
   qb
     .update(t.remoteActors)
     .set({ collectionsSyncedAt: sql`${t.remoteActors.fetchedAt}` })
@@ -375,13 +403,14 @@ export const markRemoteActorCollectionsSynced = (syncedJson: string) =>
     WHERE json_extract(value, '$[0]') = ${t.remoteActors.actorUri}
   )`,
       ),
-    );
+    ),
+);
 
 /**
  * `checkedJson` lists `[actorUri, fetchedAt]` pairs: each actor is marked
  * only while it holds the version that was listed.
  */
-export const markRemoteActorLinksChecked = (checkedJson: string) =>
+export const markRemoteActorLinksChecked = statement<[checkedJson: string]>((checkedJson) =>
   qb
     .update(t.remoteActors)
     .set({ linksCheckedAt: sql`${t.remoteActors.fetchedAt}` })
@@ -393,17 +422,15 @@ export const markRemoteActorLinksChecked = (checkedJson: string) =>
     WHERE json_extract(value, '$[0]') = ${t.remoteActors.actorUri}
   )`,
       ),
-    );
+    ),
+);
 
 /**
  * Only while the field still holds the value that was checked.
  */
-export const markRemoteProfileFieldVerified = (
-  verifiedAt: string,
-  actorUri: string,
-  fieldIndex: number,
-  value: string,
-) =>
+export const markRemoteProfileFieldVerified = statement<
+  [verifiedAt: string, actorUri: string, fieldIndex: number, value: string]
+>((verifiedAt, actorUri, fieldIndex, value) =>
   qb
     .update(t.remoteActors)
     .set({
@@ -414,7 +441,8 @@ export const markRemoteProfileFieldVerified = (
         eq(t.remoteActors.actorUri, actorUri),
         sql`json_extract(${t.remoteActors.profileJson}, '$.fields[' || CAST(${fieldIndex} AS INTEGER) || '].value') = ${value}`,
       ),
-    );
+    ),
+);
 
 /**
  * Delete the actors of `$1` (the authors in one retention slice) cached
@@ -425,7 +453,9 @@ export const markRemoteProfileFieldVerified = (
  * collection is theirs or features them, and an admin has not moderated them. Each NOT EXISTS is one indexed equality;
  * deleting cascades only to rows these probes found empty.
  */
-export const pruneUnreferencedRemoteActors = (actorUrisJson: string, cachedBefore: string) =>
+export const pruneUnreferencedRemoteActors = statement<
+  [actorUrisJson: string, cachedBefore: string]
+>((actorUrisJson, cachedBefore) =>
   qb
     .delete(t.remoteActors)
     .where(
@@ -453,17 +483,20 @@ export const pruneUnreferencedRemoteActors = (actorUrisJson: string, cachedBefor
         sql`NOT EXISTS (SELECT 1 FROM remote_collection_items i WHERE i.actor_uri = ${t.remoteActors.actorUri})`,
       ),
     )
-    .returning({ actor_uri: t.remoteActors.actorUri });
+    .returning({ actor_uri: t.remoteActors.actorUri }),
+);
 
-export const releaseRemoteOutboxBackfill = (actorUri: string, claimedAt: string) =>
-  qb
-    .update(t.remoteActors)
-    .set({ outboxFetchedAt: null })
-    .where(
-      and(eq(t.remoteActors.actorUri, actorUri), eq(t.remoteActors.outboxFetchedAt, claimedAt)),
-    );
+export const releaseRemoteOutboxBackfill = statement<[actorUri: string, claimedAt: string]>(
+  (actorUri, claimedAt) =>
+    qb
+      .update(t.remoteActors)
+      .set({ outboxFetchedAt: null })
+      .where(
+        and(eq(t.remoteActors.actorUri, actorUri), eq(t.remoteActors.outboxFetchedAt, claimedAt)),
+      ),
+);
 
-export const searchPeerDomains = (prefix: string, limit: number) =>
+export const searchPeerDomains = statement<[prefix: string, limit: number]>((prefix, limit) =>
   qb
     .selectDistinct({ domain: sql`${t.remoteActors.host}`.as("domain") })
     .from(t.remoteActors)
@@ -476,7 +509,8 @@ export const searchPeerDomains = (prefix: string, limit: number) =>
       ),
     )
     .orderBy(asc(sql`domain`))
-    .limit(limit);
+    .limit(limit),
+);
 
 /**
  * The rows account search may list, so OFFSET counts listed accounts. Each
@@ -486,12 +520,15 @@ export const searchPeerDomains = (prefix: string, limit: number) =>
  * `suspendedDomains` matches them; and, when there is an allow list,
  * `allowListAdmits` the authority, with or without its port, and the URI host.
  */
-export const searchRemoteActors = (
-  term: string,
-  allowHostsJson: string,
-  limit: number,
-  offset: number,
-) => sql`SELECT actor_uri, username, domain, inbox_uri, shared_inbox_uri, display_name, profile_json, moved_to, outbox_uri, featured_uri, featured_tags_uri, followers_uri, following_uri, fetched_at
+export const searchRemoteActors = statement<
+  [term: string, allowHostsJson: string, limit: number, offset: number]
+>(
+  (
+    term,
+    allowHostsJson,
+    limit,
+    offset,
+  ) => sql`SELECT actor_uri, username, domain, inbox_uri, shared_inbox_uri, display_name, profile_json, moved_to, outbox_uri, featured_uri, featured_tags_uri, followers_uri, following_uri, fetched_at
 FROM ${t.remoteActors}
 WHERE instr(lower(username || '@' || domain), lower(${term})) > 0
   AND actor_uri NOT IN (SELECT actor_uri FROM ${t.remoteActorModeration} WHERE moderation = 'Suspended')
@@ -507,10 +544,16 @@ WHERE instr(lower(username || '@' || domain), lower(${term})) > 0
         AND length(domain) > length(allow.value) + 1
         AND substr(domain, length(allow.value) + 2) NOT GLOB '*[^0-9]*')
   ))
-ORDER BY actor_uri DESC LIMIT ${limit} OFFSET ${offset}`;
+ORDER BY actor_uri DESC LIMIT ${limit} OFFSET ${offset}`,
+);
 
-export const setRemoteActorMovedTo = (actorUri: string, movedTo: string | null) =>
-  qb.update(t.remoteActors).set({ movedTo: movedTo }).where(eq(t.remoteActors.actorUri, actorUri));
+export const setRemoteActorMovedTo = statement<[actorUri: string, movedTo: string | null]>(
+  (actorUri, movedTo) =>
+    qb
+      .update(t.remoteActors)
+      .set({ movedTo: sql`${movedTo}` })
+      .where(eq(t.remoteActors.actorUri, actorUri)),
+);
 
 /**
  * A suspended actor (`suspended_remote_actors`) keeps its
@@ -520,24 +563,44 @@ export const setRemoteActorMovedTo = (actorUri: string, movedTo: string | null) 
  * follow the document, as `set_immediate_protocol_attributes!` writes `url`,
  * `actor_type` and `created_at`. Returns what the row holds.
  */
-export const upsertRemoteActor = (
-  actorUri: string,
-  username: string,
-  domain: string,
-  inboxUri: string,
-  sharedInboxUri: string | null,
-  displayName: string,
-  fetchedAt: string,
-  createdAt: string,
-  updatedAt: string,
-  profileJson: string,
-  outboxUri: string | null,
-  featuredUri: string | null,
-  webfingeredAt: string | null,
-  followersUri: string | null,
-  followingUri: string | null,
-  featuredTagsUri: string | null,
-) => sql`INSERT INTO ${t.remoteActors} (
+export const upsertRemoteActor = statement<
+  [
+    actorUri: string,
+    username: string,
+    domain: string,
+    inboxUri: string,
+    sharedInboxUri: string | null,
+    displayName: string,
+    fetchedAt: string,
+    createdAt: string,
+    updatedAt: string,
+    profileJson: string,
+    outboxUri: string | null,
+    featuredUri: string | null,
+    webfingeredAt: string | null,
+    followersUri: string | null,
+    followingUri: string | null,
+    featuredTagsUri: string | null,
+  ]
+>(
+  (
+    actorUri,
+    username,
+    domain,
+    inboxUri,
+    sharedInboxUri,
+    displayName,
+    fetchedAt,
+    createdAt,
+    updatedAt,
+    profileJson,
+    outboxUri,
+    featuredUri,
+    webfingeredAt,
+    followersUri,
+    followingUri,
+    featuredTagsUri,
+  ) => sql`INSERT INTO ${t.remoteActors} (
   actor_uri, username, domain, inbox_uri, shared_inbox_uri,
   display_name, fetched_at, created_at, updated_at, profile_json,
   outbox_uri, featured_uri, last_webfingered_at, followers_uri, following_uri, featured_tags_uri
@@ -566,7 +629,8 @@ ON CONFLICT(actor_uri) DO UPDATE SET
     THEN remote_actors.fetched_at ELSE excluded.fetched_at END,
   last_webfingered_at = excluded.last_webfingered_at,
   updated_at = excluded.updated_at
-RETURNING display_name, profile_json, featured_uri, fetched_at`;
+RETURNING display_name, profile_json, featured_uri, fetched_at`,
+);
 
 /**
  * `upsertRemoteActor` for a round trip that settled nothing: a new row takes
@@ -581,23 +645,42 @@ RETURNING display_name, profile_json, featured_uri, fetched_at`;
  * follow the document, as `set_immediate_protocol_attributes!` writes `url`,
  * `actor_type` and `created_at`. Returns what the row holds.
  */
-export const upsertRemoteActorKeepingHandle = (
-  actorUri: string,
-  username: string,
-  domain: string,
-  inboxUri: string,
-  sharedInboxUri: string | null,
-  displayName: string,
-  fetchedAt: string,
-  createdAt: string,
-  updatedAt: string,
-  profileJson: string,
-  outboxUri: string | null,
-  featuredUri: string | null,
-  followersUri: string | null,
-  followingUri: string | null,
-  featuredTagsUri: string | null,
-) => sql`INSERT INTO ${t.remoteActors} (
+export const upsertRemoteActorKeepingHandle = statement<
+  [
+    actorUri: string,
+    username: string,
+    domain: string,
+    inboxUri: string,
+    sharedInboxUri: string | null,
+    displayName: string,
+    fetchedAt: string,
+    createdAt: string,
+    updatedAt: string,
+    profileJson: string,
+    outboxUri: string | null,
+    featuredUri: string | null,
+    followersUri: string | null,
+    followingUri: string | null,
+    featuredTagsUri: string | null,
+  ]
+>(
+  (
+    actorUri,
+    username,
+    domain,
+    inboxUri,
+    sharedInboxUri,
+    displayName,
+    fetchedAt,
+    createdAt,
+    updatedAt,
+    profileJson,
+    outboxUri,
+    featuredUri,
+    followersUri,
+    followingUri,
+    featuredTagsUri,
+  ) => sql`INSERT INTO ${t.remoteActors} (
   actor_uri, username, domain, inbox_uri, shared_inbox_uri,
   display_name, fetched_at, created_at, updated_at, profile_json,
   outbox_uri, featured_uri, last_webfingered_at, followers_uri, following_uri, featured_tags_uri
@@ -623,4 +706,5 @@ ON CONFLICT(actor_uri) DO UPDATE SET
   fetched_at = CASE WHEN EXISTS (SELECT 1 FROM ${t.suspendedRemoteActors} s WHERE s.actor_uri = excluded.actor_uri)
     THEN remote_actors.fetched_at ELSE excluded.fetched_at END,
   updated_at = excluded.updated_at
-RETURNING username, domain, last_webfingered_at, display_name, profile_json, featured_uri, fetched_at`;
+RETURNING username, domain, last_webfingered_at, display_name, profile_json, featured_uri, fetched_at`,
+);

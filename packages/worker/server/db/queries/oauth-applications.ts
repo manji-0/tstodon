@@ -1,15 +1,17 @@
 import { eq, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const ensureWebApplication = (
-  id: string,
-  scopes: string,
-  createdAt: string,
-) => sql`INSERT OR IGNORE INTO ${t.oauthApplications} (id, client_id, client_secret_hash, name, website, redirect_uris, scopes, created_at)
-VALUES (${id}, ${id}, '', 'Web', NULL, 'urn:ietf:wg:oauth:2.0:oob', ${scopes}, ${createdAt})`;
+export const ensureWebApplication = statement<[id: string, scopes: string, createdAt: string]>(
+  (
+    id,
+    scopes,
+    createdAt,
+  ) => sql`INSERT OR IGNORE INTO ${t.oauthApplications} (id, client_id, client_secret_hash, name, website, redirect_uris, scopes, created_at)
+VALUES (${id}, ${id}, '', 'Web', NULL, 'urn:ietf:wg:oauth:2.0:oob', ${scopes}, ${createdAt})`,
+);
 
-export const findOauthApplicationByClientId = (clientId: string) =>
+export const findOauthApplicationByClientId = statement<[clientId: string]>((clientId) =>
   qb
     .select({
       id: t.oauthApplications.id,
@@ -22,9 +24,10 @@ export const findOauthApplicationByClientId = (clientId: string) =>
       created_at: t.oauthApplications.createdAt,
     })
     .from(t.oauthApplications)
-    .where(eq(t.oauthApplications.clientId, clientId));
+    .where(eq(t.oauthApplications.clientId, clientId)),
+);
 
-export const findOauthApplicationById = (id: string) =>
+export const findOauthApplicationById = statement<[id: string]>((id) =>
   qb
     .select({
       id: t.oauthApplications.id,
@@ -37,18 +40,21 @@ export const findOauthApplicationById = (id: string) =>
       created_at: t.oauthApplications.createdAt,
     })
     .from(t.oauthApplications)
-    .where(eq(t.oauthApplications.id, id));
+    .where(eq(t.oauthApplications.id, id)),
+);
 
-export const insertOauthApplication = (
-  id: string,
-  clientId: string,
-  clientSecretHash: string,
-  name: string,
-  website: string,
-  redirectUris: string,
-  scopes: string,
-  createdAt: string,
-) =>
+export const insertOauthApplication = statement<
+  [
+    id: string,
+    clientId: string,
+    clientSecretHash: string,
+    name: string,
+    website: string,
+    redirectUris: string,
+    scopes: string,
+    createdAt: string,
+  ]
+>((id, clientId, clientSecretHash, name, website, redirectUris, scopes, createdAt) =>
   qb.insert(t.oauthApplications).values({
     id: id,
     clientId: clientId,
@@ -58,4 +64,5 @@ export const insertOauthApplication = (
     redirectUris: redirectUris,
     scopes: scopes,
     createdAt: createdAt,
-  });
+  }),
+);

@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
 /**
@@ -8,21 +8,23 @@ import * as t from "../schema";
  * A suspended actor keeps its keys (`suspended_remote_actors`, migration
  * 0179), as Mastodon skips `set_fetchable_key!` for a local suspension.
  */
-export const deleteRemoteActorKeysExcept = (actorUri: string, keysJson: string) =>
-  qb
-    .delete(t.remoteActorKeys)
-    .where(
-      and(
-        eq(t.remoteActorKeys.actorUri, actorUri),
-        sql`${t.remoteActorKeys.keyId} NOT IN (SELECT json_extract(value, '$.keyId') FROM json_each(${keysJson}))`,
-        sql`NOT EXISTS (SELECT 1 FROM suspended_remote_actors s WHERE s.actor_uri = ${actorUri})`,
+export const deleteRemoteActorKeysExcept = statement<[actorUri: string, keysJson: string]>(
+  (actorUri, keysJson) =>
+    qb
+      .delete(t.remoteActorKeys)
+      .where(
+        and(
+          eq(t.remoteActorKeys.actorUri, actorUri),
+          sql`${t.remoteActorKeys.keyId} NOT IN (SELECT json_extract(value, '$.keyId') FROM json_each(${keysJson}))`,
+          sql`NOT EXISTS (SELECT 1 FROM suspended_remote_actors s WHERE s.actor_uri = ${actorUri})`,
+        ),
       ),
-    );
+);
 
 /**
  * A key (`remote_actor_keys`) and the cached actor that publishes it.
  */
-export const findRemoteActorKey = (keyId: string) =>
+export const findRemoteActorKey = statement<[keyId: string]>((keyId) =>
   qb
     .select({
       key_id: t.remoteActorKeys.keyId,
@@ -46,7 +48,8 @@ export const findRemoteActorKey = (keyId: string) =>
     })
     .from(t.remoteActorKeys)
     .innerJoin(t.remoteActors, eq(t.remoteActors.actorUri, t.remoteActorKeys.actorUri))
-    .where(eq(t.remoteActorKeys.keyId, keyId));
+    .where(eq(t.remoteActorKeys.keyId, keyId)),
+);
 
 /**
  * Store the keys in $2 (a JSON array of `{ keyId, type, publicKeyPem }`) as
@@ -56,14 +59,16 @@ export const findRemoteActorKey = (keyId: string) =>
  * A suspended actor keeps its keys (`suspended_remote_actors`, migration
  * 0179), as Mastodon skips `set_fetchable_key!` for a local suspension.
  */
-export const upsertRemoteActorKeys = (
-  actorUri: string,
-  keysJson: string,
-) => sql`INSERT INTO ${t.remoteActorKeys} (key_id, actor_uri, type, public_key_pem)
+export const upsertRemoteActorKeys = statement<[actorUri: string, keysJson: string]>(
+  (
+    actorUri,
+    keysJson,
+  ) => sql`INSERT INTO ${t.remoteActorKeys} (key_id, actor_uri, type, public_key_pem)
 SELECT json_extract(value, '$.keyId'), ${actorUri}, json_extract(value, '$.type'), json_extract(value, '$.publicKeyPem')
 FROM json_each(${keysJson})
 WHERE NOT EXISTS (SELECT 1 FROM ${t.suspendedRemoteActors} s WHERE s.actor_uri = ${actorUri})
 ON CONFLICT(key_id) DO UPDATE SET
   actor_uri = excluded.actor_uri,
   type = excluded.type,
-  public_key_pem = excluded.public_key_pem`;
+  public_key_pem = excluded.public_key_pem`,
+);

@@ -1,14 +1,15 @@
-import { eq } from "drizzle-orm";
-import { inJsonList, qb } from "../builder";
+import { eq, sql } from "drizzle-orm";
+import { inJsonList, qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const deleteRemoteActorModeration = (actorUri: string) =>
+export const deleteRemoteActorModeration = statement<[actorUri: string]>((actorUri) =>
   qb
     .delete(t.remoteActorModeration)
     .where(eq(t.remoteActorModeration.actorUri, actorUri))
-    .returning({ actor_uri: t.remoteActorModeration.actorUri });
+    .returning({ actor_uri: t.remoteActorModeration.actorUri }),
+);
 
-export const findRemoteActorModeration = (actorUri: string) =>
+export const findRemoteActorModeration = statement<[actorUri: string]>((actorUri) =>
   qb
     .select({
       moderation: t.remoteActorModeration.moderation,
@@ -16,9 +17,10 @@ export const findRemoteActorModeration = (actorUri: string) =>
     })
     .from(t.remoteActorModeration)
     .where(eq(t.remoteActorModeration.actorUri, actorUri))
-    .limit(1);
+    .limit(1),
+);
 
-export const listRemoteActorModerations = (actorUrisJson: string) =>
+export const listRemoteActorModerations = statement<[actorUrisJson: string]>((actorUrisJson) =>
   qb
     .select({
       actor_uri: t.remoteActorModeration.actorUri,
@@ -26,14 +28,12 @@ export const listRemoteActorModerations = (actorUrisJson: string) =>
       sensitized: t.remoteActorModeration.sensitized,
     })
     .from(t.remoteActorModeration)
-    .where(inJsonList(t.remoteActorModeration.actorUri, actorUrisJson));
+    .where(inJsonList(t.remoteActorModeration.actorUri, actorUrisJson)),
+);
 
-export const upsertRemoteActorModeration = (
-  actorUri: string,
-  moderation: string | null,
-  sensitized: number,
-  now: string,
-) =>
+export const upsertRemoteActorModeration = statement<
+  [actorUri: string, moderation: string | null, sensitized: number, now: string]
+>((actorUri, moderation, sensitized, now) =>
   qb
     .insert(t.remoteActorModeration)
     .values({
@@ -45,5 +45,10 @@ export const upsertRemoteActorModeration = (
     })
     .onConflictDoUpdate({
       target: t.remoteActorModeration.actorUri,
-      set: { moderation: moderation, sensitized: sensitized, updatedAt: now },
-    });
+      set: {
+        moderation: sql`${moderation}`,
+        sensitized: sql`${sensitized}`,
+        updatedAt: sql`${now}`,
+      },
+    }),
+);

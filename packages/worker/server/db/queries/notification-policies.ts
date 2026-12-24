@@ -1,8 +1,8 @@
-import { eq } from "drizzle-orm";
-import { qb } from "../builder";
+import { eq, sql } from "drizzle-orm";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const findNotificationPolicy = (accountId: string) =>
+export const findNotificationPolicy = statement<[accountId: string]>((accountId) =>
   qb
     .select({
       account_id: t.notificationPolicies.accountId,
@@ -14,33 +14,35 @@ export const findNotificationPolicy = (accountId: string) =>
       for_bots: t.notificationPolicies.forBots,
     })
     .from(t.notificationPolicies)
-    .where(eq(t.notificationPolicies.accountId, accountId));
+    .where(eq(t.notificationPolicies.accountId, accountId)),
+);
 
-export const upsertNotificationPolicy = (
-  accountId: string,
-  forNotFollowing: string,
-  forNotFollowers: string,
-  forNewAccounts: string,
-  forPrivateMentions: string,
-  forLimitedAccounts: string,
-  forBots: string,
-  now: string,
-) =>
-  qb
-    .insert(t.notificationPolicies)
-    .values({
-      accountId: accountId,
-      forNotFollowing: forNotFollowing,
-      forNotFollowers: forNotFollowers,
-      forNewAccounts: forNewAccounts,
-      forPrivateMentions: forPrivateMentions,
-      forLimitedAccounts: forLimitedAccounts,
-      forBots: forBots,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: t.notificationPolicies.accountId,
-      set: {
+export const upsertNotificationPolicy = statement<
+  [
+    accountId: string,
+    forNotFollowing: string,
+    forNotFollowers: string,
+    forNewAccounts: string,
+    forPrivateMentions: string,
+    forLimitedAccounts: string,
+    forBots: string,
+    now: string,
+  ]
+>(
+  (
+    accountId,
+    forNotFollowing,
+    forNotFollowers,
+    forNewAccounts,
+    forPrivateMentions,
+    forLimitedAccounts,
+    forBots,
+    now,
+  ) =>
+    qb
+      .insert(t.notificationPolicies)
+      .values({
+        accountId: accountId,
         forNotFollowing: forNotFollowing,
         forNotFollowers: forNotFollowers,
         forNewAccounts: forNewAccounts,
@@ -48,5 +50,17 @@ export const upsertNotificationPolicy = (
         forLimitedAccounts: forLimitedAccounts,
         forBots: forBots,
         updatedAt: now,
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: t.notificationPolicies.accountId,
+        set: {
+          forNotFollowing: sql`${forNotFollowing}`,
+          forNotFollowers: sql`${forNotFollowers}`,
+          forNewAccounts: sql`${forNewAccounts}`,
+          forPrivateMentions: sql`${forPrivateMentions}`,
+          forLimitedAccounts: sql`${forLimitedAccounts}`,
+          forBots: sql`${forBots}`,
+          updatedAt: sql`${now}`,
+        },
+      }),
+);

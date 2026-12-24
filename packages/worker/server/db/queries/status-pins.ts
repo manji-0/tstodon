@@ -1,21 +1,24 @@
 import { and, desc, eq, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const countPinnedStatuses = (accountId: string) =>
+export const countPinnedStatuses = statement<[accountId: string]>((accountId) =>
   qb
     .select({ count: sql`COUNT(*)`.as("count") })
     .from(t.statusPins)
-    .where(eq(t.statusPins.accountId, accountId));
+    .where(eq(t.statusPins.accountId, accountId)),
+);
 
-export const isStatusPinned = (accountId: string, statusId: string) =>
-  qb
-    .select({ present: sql`1`.as("present") })
-    .from(t.statusPins)
-    .where(and(eq(t.statusPins.accountId, accountId), eq(t.statusPins.statusId, statusId)))
-    .limit(1);
+export const isStatusPinned = statement<[accountId: string, statusId: string]>(
+  (accountId, statusId) =>
+    qb
+      .select({ present: sql`1`.as("present") })
+      .from(t.statusPins)
+      .where(and(eq(t.statusPins.accountId, accountId), eq(t.statusPins.statusId, statusId)))
+      .limit(1),
+);
 
-export const listPinnedStatuses = (accountId: string) =>
+export const listPinnedStatuses = statement<[accountId: string]>((accountId) =>
   qb
     .select({
       id: t.statuses.id,
@@ -37,16 +40,20 @@ export const listPinnedStatuses = (accountId: string) =>
     .from(t.statusPins)
     .innerJoin(t.statuses, eq(t.statuses.id, t.statusPins.statusId))
     .where(eq(t.statusPins.accountId, accountId))
-    .orderBy(desc(t.statusPins.createdAt), desc(t.statuses.id));
+    .orderBy(desc(t.statusPins.createdAt), desc(t.statuses.id)),
+);
 
-export const pinStatus = (accountId: string, statusId: string, createdAt: string) =>
-  qb
-    .insert(t.statusPins)
-    .values({ accountId: accountId, statusId: statusId, createdAt: createdAt })
-    .onConflictDoNothing({ target: [t.statusPins.accountId, t.statusPins.statusId] });
+export const pinStatus = statement<[accountId: string, statusId: string, createdAt: string]>(
+  (accountId, statusId, createdAt) =>
+    qb
+      .insert(t.statusPins)
+      .values({ accountId: accountId, statusId: statusId, createdAt: createdAt })
+      .onConflictDoNothing({ target: [t.statusPins.accountId, t.statusPins.statusId] }),
+);
 
-export const unpinStatus = (accountId: string, statusId: string) =>
+export const unpinStatus = statement<[accountId: string, statusId: string]>((accountId, statusId) =>
   qb
     .delete(t.statusPins)
     .where(and(eq(t.statusPins.accountId, accountId), eq(t.statusPins.statusId, statusId)))
-    .returning({ status_id: t.statusPins.statusId });
+    .returning({ status_id: t.statusPins.statusId }),
+);

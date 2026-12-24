@@ -1,14 +1,17 @@
 import { and, asc, desc, eq, gt } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const deleteAuthSession = (sessionId: string) =>
-  qb.delete(t.session).where(eq(t.session.id, sessionId));
+export const deleteAuthSession = statement<[sessionId: string]>((sessionId) =>
+  qb.delete(t.session).where(eq(t.session.id, sessionId)),
+);
 
-export const deleteOwnAuthSession = (sessionId: string, userId: string) =>
-  qb.delete(t.session).where(and(eq(t.session.id, sessionId), eq(t.session.userId, userId)));
+export const deleteOwnAuthSession = statement<[sessionId: string, userId: string]>(
+  (sessionId, userId) =>
+    qb.delete(t.session).where(and(eq(t.session.id, sessionId), eq(t.session.userId, userId))),
+);
 
-export const listAuthSessions = (userId: string, now: number) =>
+export const listAuthSessions = statement<[userId: string, now: number]>((userId, now) =>
   qb
     .select({
       id: t.session.id,
@@ -19,4 +22,5 @@ export const listAuthSessions = (userId: string, now: number) =>
     })
     .from(t.session)
     .where(and(eq(t.session.userId, userId), gt(t.session.expiresAt, now)))
-    .orderBy(desc(t.session.createdAt), asc(t.session.id));
+    .orderBy(desc(t.session.createdAt), asc(t.session.id)),
+);

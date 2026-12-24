@@ -1,12 +1,10 @@
 import { and, eq, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const deleteAnnouncementReaction = (
-  accountId: string,
-  announcementId: string,
-  reactionName: string,
-) =>
+export const deleteAnnouncementReaction = statement<
+  [accountId: string, announcementId: string, reactionName: string]
+>((accountId, announcementId, reactionName) =>
   qb
     .delete(t.accountAnnouncementReactions)
     .where(
@@ -16,22 +14,22 @@ export const deleteAnnouncementReaction = (
         eq(t.accountAnnouncementReactions.reactionName, reactionName),
       ),
     )
-    .returning({ reaction_name: t.accountAnnouncementReactions.reactionName });
+    .returning({ reaction_name: t.accountAnnouncementReactions.reactionName }),
+);
 
-export const listAnnouncementReactions = (accountId: string) => sql`SELECT
+export const listAnnouncementReactions = statement<[accountId: string]>(
+  (accountId) => sql`SELECT
     announcement_id,
     reaction_name,
     COUNT(*) AS count,
     MAX(CASE WHEN account_id = ${accountId} THEN 1 ELSE 0 END) AS me
 FROM ${t.accountAnnouncementReactions}
-GROUP BY announcement_id, reaction_name`;
+GROUP BY announcement_id, reaction_name`,
+);
 
-export const upsertAnnouncementReaction = (
-  accountId: string,
-  announcementId: string,
-  reactionName: string,
-  now: string,
-) =>
+export const upsertAnnouncementReaction = statement<
+  [accountId: string, announcementId: string, reactionName: string, now: string]
+>((accountId, announcementId, reactionName, now) =>
   qb
     .insert(t.accountAnnouncementReactions)
     .values({
@@ -47,5 +45,6 @@ export const upsertAnnouncementReaction = (
         t.accountAnnouncementReactions.announcementId,
         t.accountAnnouncementReactions.reactionName,
       ],
-      set: { updatedAt: now },
-    });
+      set: { updatedAt: sql`${now}` },
+    }),
+);

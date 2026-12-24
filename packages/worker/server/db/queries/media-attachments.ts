@@ -1,30 +1,28 @@
 import { and, asc, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
-import { qb } from "../builder";
+import { qb, statement } from "../builder";
 import * as t from "../schema";
 
-export const attachMediaToStatus = (
-  statusId: string,
-  mediaId: string,
-  accountId: string,
-  position: number,
-) =>
+export const attachMediaToStatus = statement<
+  [statusId: string, mediaId: string, accountId: string, position: number]
+>((statusId, mediaId, accountId, position) =>
   qb
     .update(t.mediaAttachments)
-    .set({ statusId: statusId, position: position })
+    .set({ statusId: sql`${statusId}`, position: sql`${position}` })
     .where(
       and(
         eq(t.mediaAttachments.id, mediaId),
         eq(t.mediaAttachments.accountId, accountId),
         or(isNull(t.mediaAttachments.statusId), eq(t.mediaAttachments.statusId, statusId)),
       ),
-    );
+    ),
+);
 
 /**
  * The bytes of the attachments uploaded each day from `from` up to `to`,
  * counted as `sumStoredMediaBytes` counts them, for the
  * `instance_media_attachments` measure.
  */
-export const dailyMediaAttachmentBytes = (from: string, to: string) =>
+export const dailyMediaAttachmentBytes = statement<[from: string, to: string]>((from, to) =>
   qb
     .select({
       day: sql`substr(${t.mediaAttachments.createdAt}, 1, 10)`.as("day"),
@@ -34,16 +32,18 @@ export const dailyMediaAttachmentBytes = (from: string, to: string) =>
     })
     .from(t.mediaAttachments)
     .where(and(gte(t.mediaAttachments.createdAt, from), lt(t.mediaAttachments.createdAt, to)))
-    .groupBy(sql`day`);
+    .groupBy(sql`day`),
+);
 
-export const deleteMedia = (id: string, accountId: string) =>
+export const deleteMedia = statement<[id: string, accountId: string]>((id, accountId) =>
   qb
     .delete(t.mediaAttachments)
     .where(and(eq(t.mediaAttachments.id, id), eq(t.mediaAttachments.accountId, accountId)))
     .returning({
       object_key: t.mediaAttachments.objectKey,
       preview_object_key: t.mediaAttachments.previewObjectKey,
-    });
+    }),
+);
 
 /**
  * The owner's media a status deletion removes, as Mastodon's
@@ -51,10 +51,8 @@ export const deleteMedia = (id: string, accountId: string) =>
  * took off it that its edit history still shows (Mastodon keeps that attached).
  * Media an edit took off and another status now holds stays with that status.
  */
-export const deleteStatusMedia = (
-  statusId: string,
-  accountId: string,
-) => sql`DELETE FROM ${t.mediaAttachments}
+export const deleteStatusMedia = statement<[statusId: string, accountId: string]>(
+  (statusId, accountId) => sql`DELETE FROM ${t.mediaAttachments}
 WHERE account_id = ${accountId}
   AND (
     status_id = ${statusId}
@@ -67,7 +65,8 @@ WHERE account_id = ${accountId}
       )
     )
   )
-RETURNING object_key, preview_object_key`;
+RETURNING object_key, preview_object_key`,
+);
 
 /**
  * Up to `limit` of the oldest media no status holds, uploaded before
@@ -76,10 +75,8 @@ RETURNING object_key, preview_object_key`;
  * also requires no `scheduled_status_id`), and so is media an edit took off a
  * status whose edit history still shows it (Mastodon keeps that attached).
  */
-export const deleteUnattachedMedia = (
-  createdBefore: string,
-  limit: number,
-) => sql`DELETE FROM ${t.mediaAttachments}
+export const deleteUnattachedMedia = statement<[createdBefore: string, limit: number]>(
+  (createdBefore, limit) => sql`DELETE FROM ${t.mediaAttachments}
 WHERE id IN (
     SELECT m.id FROM ${t.mediaAttachments} m
     WHERE m.status_id IS NULL
@@ -97,17 +94,20 @@ WHERE id IN (
     ORDER BY m.created_at
     LIMIT ${limit}
   )
-RETURNING object_key, preview_object_key`;
+RETURNING object_key, preview_object_key`,
+);
 
-export const detachStatusMedia = (statusId: string, accountId: string) =>
-  qb
-    .update(t.mediaAttachments)
-    .set({ statusId: null, position: null })
-    .where(
-      and(eq(t.mediaAttachments.statusId, statusId), eq(t.mediaAttachments.accountId, accountId)),
-    );
+export const detachStatusMedia = statement<[statusId: string, accountId: string]>(
+  (statusId, accountId) =>
+    qb
+      .update(t.mediaAttachments)
+      .set({ statusId: null, position: null })
+      .where(
+        and(eq(t.mediaAttachments.statusId, statusId), eq(t.mediaAttachments.accountId, accountId)),
+      ),
+);
 
-export const findMediaById = (id: string) =>
+export const findMediaById = statement<[id: string]>((id) =>
   qb
     .select({
       id: t.mediaAttachments.id,
@@ -128,126 +128,170 @@ export const findMediaById = (id: string) =>
       thumbnail_content_type: t.mediaAttachments.thumbnailContentType,
     })
     .from(t.mediaAttachments)
-    .where(eq(t.mediaAttachments.id, id));
+    .where(eq(t.mediaAttachments.id, id)),
+);
 
 /**
  * The sizes are those of the stored original and preview.
  */
-export const insertMedia = (
-  id: string,
-  accountId: string,
-  objectKey: string,
-  contentType: string,
-  createdAt: string,
-  description: string | null,
-  focusX: number | null,
-  focusY: number | null,
-  width: number | null,
-  height: number | null,
-  previewObjectKey: string | null,
-  previewWidth: number | null,
-  previewHeight: number | null,
-  blurhash: string | null,
-  fileSize: number,
-  previewFileSize: number | null,
-  thumbnailContentType: string | null,
-) =>
-  qb.insert(t.mediaAttachments).values({
-    id: id,
-    accountId: accountId,
-    objectKey: objectKey,
-    contentType: contentType,
-    createdAt: createdAt,
-    description: description,
-    focusX: focusX,
-    focusY: focusY,
-    width: width,
-    height: height,
-    previewObjectKey: previewObjectKey,
-    previewWidth: previewWidth,
-    previewHeight: previewHeight,
-    blurhash: blurhash,
-    fileSize: fileSize,
-    previewFileSize: previewFileSize,
-    thumbnailContentType: thumbnailContentType,
-  });
+export const insertMedia = statement<
+  [
+    id: string,
+    accountId: string,
+    objectKey: string,
+    contentType: string,
+    createdAt: string,
+    description: string | null,
+    focusX: number | null,
+    focusY: number | null,
+    width: number | null,
+    height: number | null,
+    previewObjectKey: string | null,
+    previewWidth: number | null,
+    previewHeight: number | null,
+    blurhash: string | null,
+    fileSize: number,
+    previewFileSize: number | null,
+    thumbnailContentType: string | null,
+  ]
+>(
+  (
+    id,
+    accountId,
+    objectKey,
+    contentType,
+    createdAt,
+    description,
+    focusX,
+    focusY,
+    width,
+    height,
+    previewObjectKey,
+    previewWidth,
+    previewHeight,
+    blurhash,
+    fileSize,
+    previewFileSize,
+    thumbnailContentType,
+  ) =>
+    qb.insert(t.mediaAttachments).values({
+      id: id,
+      accountId: accountId,
+      objectKey: objectKey,
+      contentType: contentType,
+      createdAt: createdAt,
+      description: description,
+      focusX: focusX,
+      focusY: focusY,
+      width: width,
+      height: height,
+      previewObjectKey: previewObjectKey,
+      previewWidth: previewWidth,
+      previewHeight: previewHeight,
+      blurhash: blurhash,
+      fileSize: fileSize,
+      previewFileSize: previewFileSize,
+      thumbnailContentType: thumbnailContentType,
+    }),
+);
 
-export const listMediaIdsForStatus = (statusId: string) =>
+export const listMediaIdsForStatus = statement<[statusId: string]>((statusId) =>
   qb
     .select({ id: t.mediaAttachments.id })
     .from(t.mediaAttachments)
     .where(eq(t.mediaAttachments.statusId, statusId))
-    .orderBy(asc(t.mediaAttachments.position));
+    .orderBy(asc(t.mediaAttachments.position)),
+);
 
-export const listMediaObjectKeysForAccount = (
-  accountId: string,
-) => sql`SELECT object_key FROM ${t.mediaAttachments} WHERE account_id = ${accountId}
+export const listMediaObjectKeysForAccount = statement<[accountId: string]>(
+  (accountId) => sql`SELECT object_key FROM ${t.mediaAttachments} WHERE account_id = ${accountId}
 UNION
 SELECT preview_object_key AS object_key FROM ${t.mediaAttachments}
-WHERE account_id = ${accountId} AND preview_object_key IS NOT NULL`;
+WHERE account_id = ${accountId} AND preview_object_key IS NOT NULL`,
+);
 
 /**
  * What one account's media take in the `MEDIA` bucket, counted as
  * `sumStoredMediaBytes` counts them: its attachments, avatar and header.
  */
-export const sumAccountMediaBytes = (accountId: string) => sql`SELECT
+export const sumAccountMediaBytes = statement<[accountId: string]>(
+  (accountId) => sql`SELECT
   (SELECT COALESCE(SUM(file_size + COALESCE(preview_file_size, 0)), 0)
    FROM ${t.mediaAttachments} WHERE account_id = ${accountId}) AS attachments,
   (SELECT COALESCE(SUM(COALESCE(avatar_file_size, 0) + COALESCE(header_file_size, 0)), 0)
-   FROM ${t.accountProfiles} WHERE account_id = ${accountId}) AS profiles`;
+   FROM ${t.accountProfiles} WHERE account_id = ${accountId}) AS profiles`,
+);
 
 /**
  * What the `MEDIA` bucket holds, by what holds it, from the recorded sizes:
  * attachment originals and previews; avatars and headers; custom emoji images.
  */
-export const sumStoredMediaBytes = () => sql`SELECT
+export const sumStoredMediaBytes = statement<[]>(
+  () => sql`SELECT
   (SELECT COALESCE(SUM(file_size + COALESCE(preview_file_size, 0)), 0)
    FROM ${t.mediaAttachments}) AS attachments,
   (SELECT COALESCE(SUM(COALESCE(avatar_file_size, 0) + COALESCE(header_file_size, 0)), 0)
    FROM ${t.accountProfiles}) AS profiles,
-  (SELECT COALESCE(SUM(image_file_size), 0) FROM ${t.customEmojis}) AS emojis`;
+  (SELECT COALESCE(SUM(image_file_size), 0) FROM ${t.customEmojis}) AS emojis`,
+);
 
-export const updateMediaMetadata = (
-  id: string,
-  accountId: string,
-  description: string | null,
-  focusX: number | null,
-  focusY: number | null,
-) =>
+export const updateMediaMetadata = statement<
+  [
+    id: string,
+    accountId: string,
+    description: string | null,
+    focusX: number | null,
+    focusY: number | null,
+  ]
+>((id, accountId, description, focusX, focusY) =>
   qb
     .update(t.mediaAttachments)
-    .set({ description: description, focusX: focusX, focusY: focusY })
+    .set({ description: sql`${description}`, focusX: sql`${focusX}`, focusY: sql`${focusY}` })
     .where(and(eq(t.mediaAttachments.id, id), eq(t.mediaAttachments.accountId, accountId)))
-    .returning({ id: t.mediaAttachments.id });
+    .returning({ id: t.mediaAttachments.id }),
+);
 
 /**
  * Set or clear the custom thumbnail of an attachment no status holds.
  */
-export const updateMediaThumbnail = (
-  id: string,
-  accountId: string,
-  previewObjectKey: string | null,
-  previewWidth: number | null,
-  previewHeight: number | null,
-  previewFileSize: number | null,
-  blurhash: string | null,
-  thumbnailContentType: string | null,
-) =>
-  qb
-    .update(t.mediaAttachments)
-    .set({
-      previewObjectKey: previewObjectKey,
-      previewWidth: previewWidth,
-      previewHeight: previewHeight,
-      previewFileSize: previewFileSize,
-      blurhash: blurhash,
-      thumbnailContentType: thumbnailContentType,
-    })
-    .where(
-      and(
-        eq(t.mediaAttachments.id, id),
-        eq(t.mediaAttachments.accountId, accountId),
-        isNull(t.mediaAttachments.statusId),
-      ),
-    )
-    .returning({ id: t.mediaAttachments.id });
+export const updateMediaThumbnail = statement<
+  [
+    id: string,
+    accountId: string,
+    previewObjectKey: string | null,
+    previewWidth: number | null,
+    previewHeight: number | null,
+    previewFileSize: number | null,
+    blurhash: string | null,
+    thumbnailContentType: string | null,
+  ]
+>(
+  (
+    id,
+    accountId,
+    previewObjectKey,
+    previewWidth,
+    previewHeight,
+    previewFileSize,
+    blurhash,
+    thumbnailContentType,
+  ) =>
+    qb
+      .update(t.mediaAttachments)
+      .set({
+        previewObjectKey: sql`${previewObjectKey}`,
+        previewWidth: sql`${previewWidth}`,
+        previewHeight: sql`${previewHeight}`,
+        previewFileSize: sql`${previewFileSize}`,
+        blurhash: sql`${blurhash}`,
+        thumbnailContentType: sql`${thumbnailContentType}`,
+      })
+      .where(
+        and(
+          eq(t.mediaAttachments.id, id),
+          eq(t.mediaAttachments.accountId, accountId),
+          isNull(t.mediaAttachments.statusId),
+        ),
+      )
+      .returning({ id: t.mediaAttachments.id }),
+);
