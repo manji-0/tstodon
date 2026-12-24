@@ -22,7 +22,7 @@ import {
 import { clearRemoteMediaForDomain as clearRemoteMediaForDomainSql } from "./db/queries/remote-statuses";
 import { newEntityId } from "./ids";
 import { hostKeyRange } from "./host-key";
-import { idCursorFragment, type IdCursor } from "./id-cursor";
+import { idCursorFragment, type IdCursor, newestFirst } from "./id-cursor";
 import { queryTyped, runTyped } from "./typed-sql";
 
 const IdRow = z.object({ id: z.string() });
@@ -74,7 +74,7 @@ export const listDomainBlocks = async (
       sql`SELECT id, domain, severity, reject_media, reject_reports, obfuscate, private_comment, public_comment, created_at
          FROM domain_blocks WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
     ).all();
-    return okValues((results ?? []).map((raw) => parseRow(raw)));
+    return newestFirst(cursor, okValues((results ?? []).map((raw) => parseRow(raw))));
   });
 
 export const findDomainBlockById = async (

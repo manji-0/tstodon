@@ -3,7 +3,7 @@ import { qb } from "./db/builder";
 import * as t from "./db/schema";
 import { d1PrepareTyped } from "./typed-sql";
 import { parseRows, type RepositoryError, runD1, toRepositoryError } from "./d1";
-import { type IdCursor, idCursorFragment } from "./id-cursor";
+import { type IdCursor, idCursorFragment, newestFirst } from "./id-cursor";
 import { queryTyped } from "./typed-sql";
 import { newEntityId } from "./ids";
 import { parseJsonColumn } from "./json-column";
@@ -272,7 +272,7 @@ export const listReports = async (
       sql`SELECT ${REPORT_SELECT} FROM reports
          WHERE ${sql.join(conditions, sql` AND `)} ${where} ${order} LIMIT ${filters.limit}`,
     ).all();
-    return parseRows(ReportRowSchema, results);
+    return newestFirst(filters.cursor ?? {}, parseRows(ReportRowSchema, results));
   });
 
 export const findReportById = async (

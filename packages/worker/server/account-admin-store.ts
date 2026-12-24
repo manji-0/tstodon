@@ -2,7 +2,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { type LocalAccount } from "@tstodon/domain";
 import type { Result } from "neverthrow";
-import { type IdCursor, idCursorFragment } from "./id-cursor";
+import { type IdCursor, idCursorFragment, newestFirst } from "./id-cursor";
 import {
   containsFolded,
   jsonStringArray,
@@ -119,8 +119,11 @@ export const listAdminAccounts = async (
          ${order}
          ${pagination}`,
     ).all();
-    return okValues(
-      (results ?? []).map((raw) => parseAccountRow(raw).andThen((row) => accountFromRow(row))),
+    return newestFirst(
+      filters.cursor ?? {},
+      okValues(
+        (results ?? []).map((raw) => parseAccountRow(raw).andThen((row) => accountFromRow(row))),
+      ),
     );
   });
 

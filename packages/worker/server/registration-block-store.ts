@@ -8,7 +8,7 @@ import { z } from "zod";
 import { ok, type Result } from "neverthrow";
 import { nowIso } from "./clock";
 import { parseRows, runD1, type RepositoryError } from "./d1";
-import { idCursorFragment, type IdCursor } from "./id-cursor";
+import { idCursorFragment, type IdCursor, newestFirst } from "./id-cursor";
 import { newEntityId } from "./ids";
 import { queryTyped, runTyped } from "./typed-sql";
 import { emailDomainAccountHistory as emailDomainAccountHistorySql } from "./db/queries/accounts";
@@ -100,7 +100,10 @@ export const listCanonicalEmailBlocks = async (
       sql`SELECT id, canonical_email_hash, created_at FROM canonical_email_blocks
          WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
     ).all();
-    return parseRows(CanonicalEmailBlockRowSchema, results).map(canonicalFromRow);
+    return newestFirst(
+      cursor,
+      parseRows(CanonicalEmailBlockRowSchema, results).map(canonicalFromRow),
+    );
   });
 
 export const findCanonicalEmailBlockById = async (
@@ -165,7 +168,7 @@ export const listEmailDomainBlocks = async (
       sql`SELECT id, domain, created_at FROM email_domain_blocks
          WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
     ).all();
-    return parseRows(EmailDomainBlockRowSchema, results).map(domainFromRow);
+    return newestFirst(cursor, parseRows(EmailDomainBlockRowSchema, results).map(domainFromRow));
   });
 
 export const findEmailDomainBlockById = async (
