@@ -8,7 +8,7 @@ import { nowIso } from "./clock";
 import { parseRows, runD1, type RepositoryError } from "./d1";
 import { domainPolicyCopy, readDomainPolicy } from "./domain-policy-revision";
 import { listAllowedDomains as listAllowedDomainsSql } from "./db/queries/domain-allows";
-import { idCursorFragment, type IdCursor } from "./id-cursor";
+import { idCursorFragment, type IdCursor, newestFirst } from "./id-cursor";
 import { newEntityId } from "./ids";
 
 export type DomainAllowRow = Readonly<{
@@ -39,9 +39,9 @@ export const listDomainAllows = async (
     const { where, order } = idCursorFragment(cursor);
     const { results } = await d1PrepareTyped(
       db,
-      sql`SELECT ${SELECT} FROM domain_allows ${where} ${order} LIMIT ${limit}`,
+      sql`SELECT ${SELECT} FROM domain_allows WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
     ).all();
-    return parseRows(DomainAllowDbRow, results).map(toRow);
+    return newestFirst(cursor, parseRows(DomainAllowDbRow, results).map(toRow));
   });
 
 export const findDomainAllowById = async (
