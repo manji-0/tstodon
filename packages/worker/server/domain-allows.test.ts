@@ -87,6 +87,30 @@ describe("admin domain allows", () => {
     expect(forbidden.status).toBe(403);
   });
 
+  it("pages by max_id, since_id and min_id, newest first", async () => {
+    const page = async (query: string): Promise<string[]> => {
+      const listed = await json(`/api/v1/admin/domain_allows${query}`, { headers: await admin() });
+      expect(listed.status, query).toBe(200);
+      return read(z.array(AllowSchema), listed.body).map((row) => row.id);
+    };
+    await env.DB.prepare(
+      `INSERT INTO domain_allows (id, domain, created_at) VALUES
+         ('101', 'page-1.example', '2026-01-01T00:00:00.000Z'),
+         ('102', 'page-2.example', '2026-01-02T00:00:00.000Z'),
+         ('103', 'page-3.example', '2026-01-03T00:00:00.000Z'),
+         ('104', 'page-4.example', '2026-01-04T00:00:00.000Z')`,
+    ).run();
+    try {
+      expect(await page("?limit=2")).toEqual(["104", "103"]);
+      expect(await page("?limit=2&max_id=103")).toEqual(["102", "101"]);
+      expect(await page("?limit=2&since_id=101")).toEqual(["104", "103"]);
+      expect(await page("?limit=2&min_id=101")).toEqual(["103", "102"]);
+      expect(await page("?min_id=101&max_id=104")).toEqual(["103", "102"]);
+    } finally {
+      await env.DB.prepare("DELETE FROM domain_allows WHERE domain LIKE 'page-%'").run();
+    }
+  });
+
   it("refuses a value that is not a hostname", async () => {
     const invalid = await json("/api/v1/admin/domain_allows", {
       method: "POST",
