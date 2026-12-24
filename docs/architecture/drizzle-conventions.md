@@ -10,8 +10,9 @@ How to write a D1 statement in the Worker. The reasons are in the [ADR](./adr-dr
 ## Write a statement
 
 ```ts
-export const findIpBlock = (id: string) =>
-  qb.select({ id: t.ipBlocks.id }).from(t.ipBlocks).where(eq(t.ipBlocks.id, id));
+export const findIpBlock = statement<[id: string]>((id) =>
+  qb.select({ id: t.ipBlocks.id }).from(t.ipBlocks).where(eq(t.ipBlocks.id, id)),
+);
 
 const rows = await queryTyped(db, findIpBlock(id), IpBlockRow);
 ```
@@ -22,6 +23,8 @@ const rows = await queryTyped(db, findIpBlock(id), IpBlockRow);
 | CTE, `UNION`, `INSERT OR IGNORE`, `INSERT … SELECT`, `CROSS JOIN`, correlated subquery in the select list | A `sql` template                                            |
 | A condition several statements share                                                                      | A function that returns `SQL`, with its values in it        |
 | Several statements that must hold together                                                                | `runTypedBatch`, or `d1PrepareTyped` for each in `db.batch` |
+
+Wrap a named statement in `statement<[…]>(…)` (`db/builder.ts`). It is built and compiled once per isolate, on placeholders, and each call only binds its values; doing that on every call costs 10 to 20 µs a statement, and a page runs about thirty. The function you pass sees placeholders, never values, so write one whose SQL depends on a value (an optional condition, a sort order) as a plain function instead. In `.set({ … })`, which takes no placeholder, write `` sql`${value}` ``.
 
 The keys of a select are the column names the Zod row schema reads (`account_id`, not `accountId`).
 
