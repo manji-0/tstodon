@@ -258,10 +258,11 @@ const answerTarget = async (
   identity: InstanceIdentity,
   found: FoundStatus,
   viewerId: string,
+  held: ReadonlyArray<FoundStatus> = [],
 ): Promise<Response> => {
   const document =
     found.kind === "LocalStatus"
-      ? await mastodonStatus(c.env, identity, found.status, viewerId, StatusAuthors.any)
+      ? await mastodonStatus(c.env, identity, found.status, viewerId, StatusAuthors.any, held)
       : (
           await mastodonRemoteStatuses(c.env, identity, [found.status], viewerId, StatusAuthors.any)
         ).map((documents) => documents[0]);
@@ -543,7 +544,7 @@ const publishBoost = async (
   }
   // The answer only reads, so it renders while the boost is announced.
   const [document, announced] = await Promise.all([
-    mastodonStatus(env, identity, reblog, booster.id, StatusAuthors.any),
+    mastodonStatus(env, identity, reblog, booster.id, StatusAuthors.any, [target]),
     announceBoost(env, identity, booster, objectRef, reblog, judged, allowHosts),
   ]);
   if (announced.isErr()) {
@@ -663,6 +664,7 @@ export const postV1StatusesByIdReblog = async (
       identity.value,
       { kind: "LocalStatus", status: document.value },
       user.value.id,
+      [target],
     );
   }
   const requested = body.value.visibility;

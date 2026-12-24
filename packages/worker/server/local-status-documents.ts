@@ -17,6 +17,7 @@ import {
   LocalStatus,
   QuoteInteractionPolicy,
   type QuoteValue,
+  type RemoteStatus,
   StatusTarget,
   type StatusTargetValue,
   Visibility,
@@ -30,6 +31,7 @@ import {
 } from "./account-documents";
 import { boostedStatusAuthors, StatusAuthors } from "./account-presentation";
 import { findAccountsByIds } from "./account-store";
+import type { FoundStatus } from "./found-status";
 import { findPollsByStatusIds, type PollRecord } from "./poll-store";
 import { findQuotesByQuoting, findStatusQuotePolicies, type QuotePolicy } from "./quote-store";
 import { mentionEntities } from "./mention-documents";
@@ -163,15 +165,20 @@ const buildLocalNoteDocument = (
   };
 };
 
+/**
+ * {@link mastodonStatuses} for one status. `held` are statuses the caller has
+ * already read that it may boost or quote, which are not read again.
+ */
 export const mastodonStatus = async (
   env: Env,
   identity: InstanceIdentity,
   status: LocalStatus,
   viewerId: string | undefined,
   authors: StatusAuthors = StatusAuthors.available,
+  held: ReadonlyArray<FoundStatus> = [],
 ): Promise<Result<ApiStatusJSON | undefined, RepositoryError>> =>
-  (await mastodonStatuses(env, identity, [status], viewerId, authors)).map(
-    (documents) => documents[0],
+  (await renderLocalStatuses(env, identity, [status], viewerId, authors, held)).map(
+    ({ documents }) => documents[0],
   );
 
 /**
@@ -322,6 +329,7 @@ const renderLocalStatuses = async (
   statuses: ReadonlyArray<LocalStatus>,
   viewerId: string | undefined,
   authors: StatusAuthors,
+  held: ReadonlyArray<FoundStatus> = [],
 ): Promise<
   Result<
     Readonly<{
@@ -333,7 +341,18 @@ const renderLocalStatuses = async (
 > => {
   const instanceEmojis = await loadCustomEmojis(env, identity.mediaPublicBaseUrl);
 
-  const byId = new Map<string, LocalStatus>(statuses.map((status) => [status.id, status]));
+  const byId = new Map<string, LocalStatus>();
+  const heldRemotes = new Map<string, RemoteStatus>();
+  for (const found of held) {
+    if (found.kind === "LocalStatus") {
+      byId.set(found.status.id, found.status);
+    } else {
+      heldRemotes.set(found.status.id, found.status);
+    }
+  }
+  for (const status of statuses) {
+    byId.set(status.id, status);
+  }
 
   // Resolve reblog targets, including reblog-of-reblog.
   for (let pass = 0; pass < 4; pass += 1) {
@@ -595,15 +614,16 @@ const renderLocalStatuses = async (
   const quotedRemoteIds = [...quotes.values()].flatMap(({ quoted }) =>
     quoted.kind === "RemoteStatus" ? [quoted.statusId] : [],
   );
-  const remoteTargets = await findRemoteStatusesByIds(env.DB, [
-    ...new Set([...boostedRemoteIds, ...quotedRemoteIds]),
-  ]);
+  const remoteTargets = await findRemoteStatusesByIds(
+    env.DB,
+    [...boostedRemoteIds, ...quotedRemoteIds].filter((id) => !heldRemotes.has(id)),
+  );
   if (remoteTargets.isErr()) {
     return err(remoteTargets.error);
   }
   const remotesOf = (ids: ReadonlyArray<string>) =>
     ids.flatMap((id) => {
-      const status = remoteTargets.value.get(id);
+      const status = heldRemotes.get(id) ?? remoteTargets.value.get(id);
       return status ? [status] : [];
     });
   const quotedLocals = [...quotes.values()].flatMap(({ quoted }) => {
