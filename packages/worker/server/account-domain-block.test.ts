@@ -1,5 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { z } from "zod";
 import { schemaResult } from "@tstodon/core";
 import { Hostname, type LocalAccount, OutboxJob } from "@tstodon/domain";
@@ -133,7 +134,7 @@ const faultyEnv = ({ sent, failSql, failQueue = false }: Faults): Env => {
     get: (target, key) => {
       if (key === "prepare") {
         return (sql: string) =>
-          target.prepare(failSql?.test(sql) ? "SELECT * FROM fault_injected_table" : sql);
+          target.prepare(failSql?.test(plainSql(sql)) ? "SELECT * FROM fault_injected_table" : sql);
       }
       const value: unknown = Reflect.get(target, key);
       return typeof value === "function" ? value.bind(target) : value;

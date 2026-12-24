@@ -4,7 +4,7 @@ import { runD1, type RepositoryError } from "./d1";
 import {
   sumAccountMediaBytes as sumAccountMediaBytesSql,
   sumStoredMediaBytes as sumStoredMediaBytesSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/media-attachments";
 import { queryTyped } from "./typed-sql";
 
 /**

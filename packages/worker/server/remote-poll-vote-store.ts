@@ -9,7 +9,7 @@ import {
   listEndedRemotePollVoters as listEndedRemotePollVotersSql,
   listRemotePollVotes as listRemotePollVotesSql,
   settleRemotePollOwnVotes as settleRemotePollOwnVotesSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-poll-own-votes";
 import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 
 /**

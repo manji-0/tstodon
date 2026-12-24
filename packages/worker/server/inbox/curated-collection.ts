@@ -1,3 +1,6 @@
+import { sql } from "drizzle-orm";
+import * as t from "../db/schema";
+import { d1PrepareTyped } from "../typed-sql";
 import { Collection, Hostname, InstanceIdentity, type LocalAccount } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { findAccountByUsername } from "../account-store";
@@ -114,16 +117,14 @@ const mayBeFeatured = async (
     return err(profile.error);
   }
   const read = await runD1(() =>
-    db
-      .prepare(
-        `SELECT
-         EXISTS (SELECT 1 FROM remote_follows WHERE target_account_id = ?1 AND remote_actor_uri = ?2
+    d1PrepareTyped(
+      db,
+      sql`SELECT
+         EXISTS (SELECT 1 FROM ${t.remoteFollows} WHERE target_account_id = ${featured.id} AND remote_actor_uri = ${ownerUri}
                  AND follow_kind = 'Accepted') AS follows,
-         EXISTS (SELECT 1 FROM blocks WHERE blocker_account_id = ?1 AND target_actor_uri = ?2)
-         OR EXISTS (SELECT 1 FROM remote_blocks WHERE account_id = ?1 AND actor_uri = ?2) AS blocked`,
-      )
-      .bind(featured.id, ownerUri)
-      .all(),
+         EXISTS (SELECT 1 FROM ${t.blocks} WHERE blocker_account_id = ${featured.id} AND target_actor_uri = ${ownerUri})
+         OR EXISTS (SELECT 1 FROM ${t.remoteBlocks} WHERE account_id = ${featured.id} AND actor_uri = ${ownerUri}) AS blocked`,
+    ).all(),
   );
   if (read.isErr()) {
     return err(read.error);

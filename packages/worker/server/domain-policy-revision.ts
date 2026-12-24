@@ -1,8 +1,9 @@
 import type { Result } from "neverthrow";
+import type { Statement } from "./db/builder";
 import { z } from "zod";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
-import { findDomainPolicyRevision as findDomainPolicyRevisionSql } from "./generated/prisma/sql";
-import { d1PrepareTyped, type TypedSqlLike } from "./typed-sql";
+import { findDomainPolicyRevision as findDomainPolicyRevisionSql } from "./db/queries/domain-policy-revision";
+import { d1PrepareTyped } from "./typed-sql";
 
 const RevisionRow = z.object({ token: z.string() });
 
@@ -32,7 +33,7 @@ const revisionToken = (results: ReadonlyArray<unknown> | undefined): string | un
 export const readDomainPolicy = async <T>(
   db: D1Database,
   copy: DomainPolicyCopy<T>,
-  list: TypedSqlLike,
+  list: Statement,
   build: (rows: ReadonlyArray<unknown>) => T,
 ): Promise<Result<T, RepositoryError>> =>
   runD1(async () => {

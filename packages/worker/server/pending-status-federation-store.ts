@@ -1,3 +1,7 @@
+import { and, asc, eq, lte, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import {
   type OwedStatusActivity,
   OutboxDelivery,
@@ -46,19 +50,17 @@ export const deferStatusFederation = (
   nextAttemptAt: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `INSERT INTO pending_status_federations
+    await d1PrepareTyped(
+      db,
+      sql`INSERT INTO ${t.pendingStatusFederations}
            (status_id, activity, revision, edited_at, attempts, next_attempt_at, created_at)
-         VALUES (?, ?, 0, ?, 1, ?, ?)
+         VALUES (${statusId}, ${activity}, 0, ${editedAt ?? null}, 1, ${nextAttemptAt}, ${nowIso()})
          ON CONFLICT (status_id) DO UPDATE SET
            activity = CASE WHEN activity = 'Create' THEN 'Create' ELSE excluded.activity END,
            revision = revision + 1,
            edited_at = COALESCE(excluded.edited_at, edited_at),
            next_attempt_at = excluded.next_attempt_at`,
-      )
-      .bind(statusId, activity, editedAt ?? null, nextAttemptAt, nowIso())
-      .run();
+    ).run();
   });
 
 /**
@@ -73,14 +75,17 @@ export const reviseStatusFederation = (
   editedAt: string | undefined,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const changed = await db
-      .prepare(
-        `UPDATE pending_status_federations
-         SET revision = revision + 1, edited_at = COALESCE(?, edited_at), next_attempt_at = ?
-         WHERE status_id = ?`,
-      )
-      .bind(editedAt ?? null, nowIso(), statusId)
-      .run();
+    const changed = await d1PrepareTyped(
+      db,
+      qb
+        .update(t.pendingStatusFederations)
+        .set({
+          revision: sql`${t.pendingStatusFederations.revision} + 1`,
+          editedAt: sql`COALESCE(${editedAt ?? null}, ${t.pendingStatusFederations.editedAt})`,
+          nextAttemptAt: nowIso(),
+        })
+        .where(eq(t.pendingStatusFederations.statusId, statusId)),
+    ).run();
     return changed.meta.changes > 0;
   });
 
@@ -92,14 +97,22 @@ export const listDueStatusFederations = async (
 ): Promise<Result<PendingStatusFederationValue[], RepositoryError>> =>
   (
     await runD1(() =>
-      db
-        .prepare(
-          `SELECT status_id, activity, revision, edited_at, attempts, next_attempt_at
-           FROM pending_status_federations WHERE next_attempt_at <= ?
-           ORDER BY next_attempt_at LIMIT ?`,
-        )
-        .bind(now, limit)
-        .all(),
+      d1PrepareTyped(
+        db,
+        qb
+          .select({
+            status_id: t.pendingStatusFederations.statusId,
+            activity: t.pendingStatusFederations.activity,
+            revision: t.pendingStatusFederations.revision,
+            edited_at: t.pendingStatusFederations.editedAt,
+            attempts: t.pendingStatusFederations.attempts,
+            next_attempt_at: t.pendingStatusFederations.nextAttemptAt,
+          })
+          .from(t.pendingStatusFederations)
+          .where(lte(t.pendingStatusFederations.nextAttemptAt, now))
+          .orderBy(asc(t.pendingStatusFederations.nextAttemptAt))
+          .limit(limit),
+      ).all(),
     )
   ).map((rows) => parseRows(PendingRow, rows.results).flatMap(toPending));
 
@@ -118,13 +131,18 @@ export const postponeStatusFederation = (
   nextAttemptAt: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `UPDATE pending_status_federations SET attempts = ?, next_attempt_at = ?
-         WHERE status_id = ? AND revision = ?`,
-      )
-      .bind(attempts, nextAttemptAt, pending.statusId, pending.revision)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .update(t.pendingStatusFederations)
+        .set({ attempts: attempts, nextAttemptAt: nextAttemptAt })
+        .where(
+          and(
+            eq(t.pendingStatusFederations.statusId, pending.statusId),
+            eq(t.pendingStatusFederations.revision, pending.revision),
+          ),
+        ),
+    ).run();
   });
 
 /**
@@ -136,10 +154,17 @@ export const dropStatusFederation = (
   pending: PendingStatusFederationValue,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare("DELETE FROM pending_status_federations WHERE status_id = ? AND revision = ?")
-      .bind(pending.statusId, pending.revision)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .delete(t.pendingStatusFederations)
+        .where(
+          and(
+            eq(t.pendingStatusFederations.statusId, pending.statusId),
+            eq(t.pendingStatusFederations.revision, pending.revision),
+          ),
+        ),
+    ).run();
   });
 
 /** A `QuoteRequest` that goes out with an owed `Create`, and its inboxes. */
@@ -171,31 +196,20 @@ export const storeOwedActivity = async (
   synchronizeFollowers: boolean,
 ): Promise<Result<StoredOwedActivity | undefined, RepositoryError>> => {
   const createdAt = nowIso();
-  const owes = "SELECT 1 FROM pending_status_federations WHERE status_id = ? AND revision = ?";
+  const owes = sql`SELECT 1 FROM pending_status_federations WHERE status_id = ${pending.statusId} AND revision = ${pending.revision}`;
   const insertActivity = (id: string, kind: string, body: unknown, synchronizes = false) =>
-    db
-      .prepare(
-        `INSERT INTO outbound_activities
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO outbound_activities
            (id, account_id, kind, payload_json, created_at, synchronize_followers)
-         SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (${owes})`,
-      )
-      .bind(
-        id,
-        accountId,
-        kind,
-        JSON.stringify(body),
-        createdAt,
-        synchronizes ? 1 : 0,
-        pending.statusId,
-        pending.revision,
-      );
+         SELECT ${id}, ${accountId}, ${kind}, ${JSON.stringify(body)}, ${createdAt}, ${synchronizes ? 1 : 0} WHERE EXISTS (${owes})`,
+    );
   const insertFanout = (id: string, kind: string) =>
-    db
-      .prepare(
-        `INSERT INTO outbox_deliveries (id, activity_id, kind, attempt_count, created_at, updated_at)
-         SELECT ?, ?, ?, 0, ?, ? WHERE EXISTS (SELECT 1 FROM outbound_activities WHERE id = ?)`,
-      )
-      .bind(newEntityId(), id, kind, createdAt, createdAt, id);
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO ${t.outboxDeliveries} (id, activity_id, kind, attempt_count, created_at, updated_at)
+         SELECT ${newEntityId()}, ${id}, ${kind}, 0, ${createdAt}, ${createdAt} WHERE EXISTS (SELECT 1 FROM ${t.outboundActivities} WHERE id = ${id})`,
+    );
   const activityId = newEntityId();
   const quoteRequestId = quoteRequest && newEntityId();
   const queued = OutboxDelivery.queued();
@@ -206,38 +220,39 @@ export const storeOwedActivity = async (
       ? [
           insertActivity(quoteRequestId, "QuoteRequest", quoteRequest.payload),
           insertFanout(quoteRequestId, "Expanded"),
-          db
-            .prepare(
-              `INSERT OR IGNORE INTO outbox_deliveries
+          d1PrepareTyped(
+            db,
+            sql`INSERT OR IGNORE INTO ${t.outboxDeliveries}
                  (id, activity_id, kind, reason_kind, attempt_count, inbox_url, created_at, updated_at)
-               SELECT json_extract(value, '$[0]'), ?, json_extract(value, '$[2]'),
-                 json_extract(value, '$[3]'), 0, json_extract(value, '$[1]'), ?, ?
-               FROM json_each(?) WHERE EXISTS (SELECT 1 FROM outbound_activities WHERE id = ?)`,
-            )
-            .bind(
-              quoteRequestId,
-              createdAt,
-              createdAt,
-              JSON.stringify([
-                ...quoteRequest.deliver.map((inbox) => [newEntityId(), inbox, queued.kind, null]),
-                ...quoteRequest.skipped.map((inbox) => [
-                  newEntityId(),
-                  inbox,
-                  skipped.kind,
-                  skippedReason,
-                ]),
-              ]),
-              quoteRequestId,
-            ),
+               SELECT json_extract(value, '$[0]'), ${quoteRequestId}, json_extract(value, '$[2]'),
+                 json_extract(value, '$[3]'), 0, json_extract(value, '$[1]'), ${createdAt}, ${createdAt}
+               FROM json_each(${JSON.stringify([
+                 ...quoteRequest.deliver.map((inbox) => [newEntityId(), inbox, queued.kind, null]),
+                 ...quoteRequest.skipped.map((inbox) => [
+                   newEntityId(),
+                   inbox,
+                   skipped.kind,
+                   skippedReason,
+                 ]),
+               ])}) WHERE EXISTS (SELECT 1 FROM ${t.outboundActivities} WHERE id = ${quoteRequestId})`,
+          ),
         ]
       : [];
   const batched = await runD1Batch(db, [
     insertActivity(activityId, pending.activity, payload, synchronizeFollowers),
     insertFanout(activityId, queued.kind),
     ...quoteStatements,
-    db
-      .prepare("DELETE FROM pending_status_federations WHERE status_id = ? AND revision = ?")
-      .bind(pending.statusId, pending.revision),
+    d1PrepareTyped(
+      db,
+      qb
+        .delete(t.pendingStatusFederations)
+        .where(
+          and(
+            eq(t.pendingStatusFederations.statusId, pending.statusId),
+            eq(t.pendingStatusFederations.revision, pending.revision),
+          ),
+        ),
+    ),
   ]);
   if (batched.isErr()) {
     return err(batched.error);

@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { type InstanceIdentity, Visibility } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import { removeRemoteStatus } from "./remote-status-delete";
 import { setRemoteStatusSensitive } from "./remote-status-store";
 import type { ReportParty } from "./report-store";
 import { findStatusById, setNoteSensitive } from "./status-store";
+import { d1PrepareTyped } from "./typed-sql";
 
 /**
  * Per-post moderation, as Mastodon's `/admin/accounts/:id/statuses` offers it:
@@ -57,15 +59,13 @@ export const listAdminStatuses = async (
   page: Readonly<{ limit: number; cursor?: IdCursor | undefined }>,
 ): Promise<Result<ReadonlyArray<AdminStatusEntry>, RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(page.cursor);
+    const { where, order } = idCursorFragment(page.cursor);
     if (owner.kind === "Local") {
-      const { results } = await db
-        .prepare(
-          `SELECT id, COALESCE(content_text, '') AS content_text, COALESCE(spoiler_text, '') AS spoiler_text, visibility, sensitive, created_at
-           FROM statuses WHERE account_id = ? AND kind = 'LocalNote' ${where} ${order} LIMIT ?`,
-        )
-        .bind(owner.accountId, ...binds, page.limit)
-        .all();
+      const { results } = await d1PrepareTyped(
+        db,
+        sql`SELECT id, COALESCE(content_text, '') AS content_text, COALESCE(spoiler_text, '') AS spoiler_text, visibility, sensitive, created_at
+           FROM statuses WHERE account_id = ${owner.accountId} AND kind = 'LocalNote' ${where} ${order} LIMIT ${page.limit}`,
+      ).all();
       return parseRows(LocalEntryRowSchema, results).map((row) => ({
         id: row.id,
         text: row.content_text,
@@ -75,13 +75,11 @@ export const listAdminStatuses = async (
         createdAt: row.created_at,
       }));
     }
-    const { results } = await db
-      .prepare(
-        `SELECT id, content_html, spoiler_text, visibility, sensitive, published_at
-         FROM remote_statuses WHERE actor_uri = ? ${where} ${order} LIMIT ?`,
-      )
-      .bind(owner.actorUri, ...binds, page.limit)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, content_html, spoiler_text, visibility, sensitive, published_at
+         FROM remote_statuses WHERE actor_uri = ${owner.actorUri} ${where} ${order} LIMIT ${page.limit}`,
+    ).all();
     return parseRows(RemoteEntryRowSchema, results).map((row) => ({
       id: row.id,
       text: htmlToText(row.content_html),

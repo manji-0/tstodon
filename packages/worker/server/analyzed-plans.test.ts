@@ -1,8 +1,8 @@
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
 import { signedInAccount } from "../test/auth-fixture";
-import { QUOTES_BY_QUOTING_SQL } from "./quote-store";
+import { queryPlan } from "../test/query-plan";
+import { quotesByQuotingSql } from "./quote-store";
 
 /**
  * Plans once `ANALYZE` (or `PRAGMA optimize`) has stored table statistics.
@@ -11,16 +11,6 @@ import { QUOTES_BY_QUOTING_SQL } from "./quote-store";
  * partial `IS NOT NULL` indexes keep the lookups below seeking
  * (`pnpm bench --analyze`, `docs/architecture/d1-heavy-scenarios.md#benchmark`).
  */
-
-const plan = async (sql: string, binds: ReadonlyArray<string>): Promise<string[]> => {
-  const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
-    .bind(...binds)
-    .all();
-  return z
-    .array(z.object({ detail: z.string() }))
-    .parse(results)
-    .map((row) => row.detail);
-};
 
 const series = (n: number) =>
   `WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < ${n})`;
@@ -51,16 +41,19 @@ describe("plans with table statistics", () => {
          'accepted', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
        FROM s WHERE n > 1`,
     ).run();
-    const binds = [JSON.stringify(["quoteplan000007"]), JSON.stringify(["remote-1"])];
+    const statement = quotesByQuotingSql(
+      JSON.stringify(["quoteplan000007"]),
+      JSON.stringify(["remote-1"]),
+    );
     const seeks = (details: ReadonlyArray<string>) => {
       expect(details.filter((detail) => /SCAN status_quotes/.test(detail))).toEqual([]);
       expect(
         details.filter((detail) => /SEARCH status_quotes USING (COVERING )?INDEX/.test(detail)),
       ).toHaveLength(2);
     };
-    seeks(await plan(QUOTES_BY_QUOTING_SQL, binds));
+    seeks(await queryPlan(statement));
     await env.DB.prepare("ANALYZE").run();
-    seeks(await plan(QUOTES_BY_QUOTING_SQL, binds));
+    seeks(await queryPlan(statement));
   });
 
   it("counts a new remote status's local replies without scanning local statuses", async () => {

@@ -66,6 +66,9 @@ const recording = (
   };
 };
 
+/** The checks read together, so a screened-out sender's policy may have been read. */
+const isWrite = (event: string): boolean => event !== "disposition" && !event.startsWith("bucket ");
+
 describe("deliverNotification", () => {
   it("records and publishes a notification the policy accepts", async () => {
     const store = recording("accept");
@@ -150,13 +153,13 @@ describe("deliverNotification", () => {
     for (const kind of ["mention", "status", "quoted_update", "admin.sign_up"]) {
       const store = recording("accept", [], { kind: "Drop" });
       await deliverNotification(store.contracts, { ...mention, kind });
-      expect(store.events).toEqual([]);
+      expect(store.events.filter(isWrite)).toEqual([]);
     }
   });
 
   it("delivers a bypassing sender's notification past a dropping policy and a muted conversation", async () => {
     const store = recording("drop", ["300"], { kind: "Bypass" });
     await deliverNotification(store.contracts, mention);
-    expect(store.events).toEqual(["insert mention", "publish 100 n1"]);
+    expect(store.events.filter(isWrite)).toEqual(["insert mention", "publish 100 n1"]);
   });
 });

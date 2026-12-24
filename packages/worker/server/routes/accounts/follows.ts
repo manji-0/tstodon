@@ -17,7 +17,7 @@ import { RemoteAccountId } from "../../remote-account-id";
 import { parseInstanceIdentity } from "../../runtime-config";
 import { followAccount, type FollowOptions, unfollowAccount } from "../../follow-store";
 import { relationshipFlags } from "../../relationship-store";
-import { notifyNewFollow } from "../../notify";
+import { judgeNewFollow, recordJudged } from "../../notify";
 import { followRemoteActor, unfollowRemoteActor } from "../../outbound-follow";
 import { readMergedParams } from "../../request-params";
 import { ApiFollowAccountParamsSchema } from "@tstodon/api";
@@ -117,19 +117,17 @@ export const postV1AccountsByIdFollow = async (
   if (!followOptions) {
     return jsonValidationError(c);
   }
-  const followed = await followAccount(
-    c.env.DB,
-    user.value.id,
-    target.value.id,
-    target.value.locked,
-    followOptions,
-  );
+  const [followed, judged] = await Promise.all([
+    followAccount(c.env.DB, user.value.id, target.value.id, target.value.locked, followOptions),
+    judgeNewFollow(c.env, user.value.id, target.value),
+  ]);
   if (followed.isErr()) {
     return jsonRepositoryError(c, followed.error.message);
   }
   const [flags] = await Promise.all([
     relationshipFlags(c.env.DB, user.value.id, target.value.id),
-    notifyNewFollow(c.env, user.value.id, target.value.id, followed.value),
+    // Following again does not notify.
+    followed.value.kind === "Created" ? recordJudged(c.env, judged) : undefined,
   ]);
   if (flags.isErr()) {
     return jsonRepositoryError(c, flags.error.message);

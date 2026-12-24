@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { jsonStringArray, parseRows, runD1, type RepositoryError } from "./d1";
@@ -7,9 +8,9 @@ import {
   listRestrictedTagNames as listRestrictedTagNamesSql,
   listTagModerationsByNamesJson,
   updateTagModeration as updateTagModerationSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/tags";
 import { rejectedTrendTargets } from "./trend-review-store";
-import { queryTyped, runTyped } from "./typed-sql";
+import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 
 /**
  * What an admin decided about a stored hashtag, as
@@ -145,13 +146,11 @@ export const listTagModerationPage = async (
   limit: number,
 ): Promise<Result<TagModeration[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor, "name");
-    const { results } = await db
-      .prepare(
-        `SELECT name, usable, listable, display_name, created_at FROM tags
-         WHERE 1 = 1 ${where} ${order} LIMIT ?`,
-      )
-      .bind(...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor, sql`name`);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT name, usable, listable, display_name, created_at FROM tags
+         WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return newestFirst(cursor, parseRows(TagPageRow, results).map(fromRow));
   });

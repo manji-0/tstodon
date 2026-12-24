@@ -1,3 +1,0 @@
--- @param {String} $1:actorUri
-SELECT actor_uri, username, domain, inbox_uri, shared_inbox_uri, display_name, profile_json, moved_to, outbox_uri, featured_uri, featured_tags_uri, followers_uri, following_uri, fetched_at, last_webfingered_at
-FROM remote_actors WHERE actor_uri = $1

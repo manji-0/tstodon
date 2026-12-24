@@ -94,41 +94,86 @@ export type NotifyContracts = Readonly<{
 }>;
 
 /**
+ * What becomes of a notification: ignored outright, dropped by the policy or
+ * a muted conversation, or recorded, delivered or held back as a request.
+ */
+export type NotificationVerdict =
+  | Readonly<{ kind: "Ignored" }>
+  | Readonly<{ kind: "Dropped" }>
+  | Readonly<{
+      kind: "Recorded";
+      disposition: Exclude<NotificationPolicyAction, "drop">;
+      groupKey: string | undefined;
+    }>;
+
+/**
  * Record a notification as the recipient's policy decides: delivered, held
- * back as a request, or dropped outright. As Mastodon's NotifyService, the
- * sender is screened first: a suspended recipient is notified of nothing,
- * nothing of any kind comes from the recipient itself or a sender it
- * silenced, and a staff mention skips every filter. A mention also needs its
- * post (`mentionedPost`) to be screened as Mastodon's `blocked_mention?`.
- * The non-filterable kinds then bypass the policy.
+ * back as a request, or dropped outright ({@link judgeNotification}).
  */
 export const deliverNotification = async (
   contracts: NotifyContracts,
   input: NewNotification,
   mentionedPost?: MentionedPost,
-): Promise<Result<void, RepositoryError>> => {
-  const screening = await contracts.screenSender(input, mentionedPost);
+): Promise<Result<void, RepositoryError>> =>
+  applyVerdict(contracts, input, await judgeNotification(contracts, input, mentionedPost));
+
+/**
+ * Decide a notification, reading only. As Mastodon's NotifyService, the
+ * sender is screened first: a suspended recipient is notified of nothing,
+ * nothing of any kind comes from the recipient itself or a sender it
+ * silenced, and a staff mention skips every filter. A mention also needs its
+ * post (`mentionedPost`) to be screened as Mastodon's `blocked_mention?`.
+ * The non-filterable kinds then bypass the policy. Everything is read at
+ * once, so the checks share their D1 rounds; the order decides.
+ */
+export const judgeNotification = async (
+  contracts: NotifyContracts,
+  input: NewNotification,
+  mentionedPost?: MentionedPost,
+): Promise<Result<NotificationVerdict, RepositoryError>> => {
+  const [screening, disposition, groupKey] = await Promise.all([
+    contracts.screenSender(input, mentionedPost),
+    screenedDisposition(contracts, input),
+    groupKeyOf(contracts, input),
+  ]);
   if (screening.isErr()) {
     return err(screening.error);
   }
   switch (screening.value.kind) {
     case "Drop":
-      return ok(undefined);
+      return ok({ kind: "Ignored" });
     case "Bypass":
-      return recordNotification(contracts, input, "accept", await groupKeyOf(contracts, input));
+      return verdictOf("accept", groupKey);
     case "Screen":
-      return deliverScreened(contracts, input);
+      return disposition.andThen((action) => verdictOf(action, groupKey));
     default:
       return assertNever(screening.value);
   }
 };
 
-const deliverScreened = async (
+const verdictOf = (
+  disposition: NotificationPolicyAction,
+  groupKey: Result<string | undefined, RepositoryError>,
+): Result<NotificationVerdict, RepositoryError> => {
+  switch (disposition) {
+    case "drop":
+      return ok({ kind: "Dropped" });
+    case "filter":
+      // A notification the policy holds (`filtered?`) has no group.
+      return ok({ kind: "Recorded", disposition, groupKey: undefined });
+    case "accept":
+      return groupKey.map((key) => ({ kind: "Recorded", disposition, groupKey: key }));
+    default:
+      return assertNever(disposition);
+  }
+};
+
+/** What the policy and the muted conversations make of a notification whose sender passes. */
+const screenedDisposition = async (
   contracts: NotifyContracts,
   input: NewNotification,
-): Promise<Result<void, RepositoryError>> => {
-  // Independent reads: concurrent, so they share their D1 rounds.
-  const [disposition, muted, groupKey] = await Promise.all([
+): Promise<Result<NotificationPolicyAction, RepositoryError>> => {
+  const [disposition, muted] = await Promise.all([
     POLICY_EXEMPT_KINDS.includes(input.kind)
       ? ok("accept" as const)
       : contracts.resolveDisposition({
@@ -140,23 +185,40 @@ const deliverScreened = async (
     input.statusId
       ? contracts.findMutedThreadStatusIds(input.accountId, [input.statusId])
       : ok(new Set<string>()),
-    groupKeyOf(contracts, input),
   ]);
-  if (disposition.isErr()) {
-    return err(disposition.error);
-  }
-  if (disposition.value === "drop") {
-    return dropped(contracts, input);
+  if (disposition.isErr() || disposition.value === "drop") {
+    return disposition;
   }
   // As Mastodon's NotifyService: nothing about a status in a conversation the
   // recipient muted, so the list, groups, unread count, and push all agree.
-  if (muted.isErr()) {
-    return err(muted.error);
+  return muted.map((ids) =>
+    input.statusId && ids.has(input.statusId) ? "drop" : disposition.value,
+  );
+};
+
+const applyVerdict = async (
+  contracts: NotifyContracts,
+  input: NewNotification,
+  verdict: Result<NotificationVerdict, RepositoryError>,
+): Promise<Result<void, RepositoryError>> => {
+  if (verdict.isErr()) {
+    return err(verdict.error);
   }
-  if (input.statusId && muted.value.has(input.statusId)) {
-    return dropped(contracts, input);
+  switch (verdict.value.kind) {
+    case "Ignored":
+      return ok(undefined);
+    case "Dropped":
+      return dropped(contracts, input);
+    case "Recorded":
+      return recordNotification(
+        contracts,
+        input,
+        verdict.value.disposition,
+        verdict.value.groupKey,
+      );
+    default:
+      return assertNever(verdict.value);
   }
-  return recordNotification(contracts, input, disposition.value, groupKey);
 };
 
 /**
@@ -189,14 +251,9 @@ const recordNotification = async (
   contracts: NotifyContracts,
   input: NewNotification,
   disposition: Exclude<NotificationPolicyAction, "drop">,
-  readGroupKey: Result<string | undefined, RepositoryError>,
+  groupKey: string | undefined,
 ): Promise<Result<void, RepositoryError>> => {
-  // A notification the policy holds (`filtered?`) has no group.
-  const groupKey = disposition === "filter" ? ok(undefined) : readGroupKey;
-  if (groupKey.isErr()) {
-    return err(groupKey.error);
-  }
-  const inserted = await contracts.insertNotification(input, groupKey.value);
+  const inserted = await contracts.insertNotification(input, groupKey);
   if (inserted.isErr()) {
     return err(inserted.error);
   }
@@ -273,6 +330,31 @@ export const notifyAccount = (
 ): Promise<Result<void, RepositoryError>> =>
   deliverNotification(notifyContracts(env), input, mentionedPost);
 
+/** A notification already decided, for {@link recordJudged}. */
+export type JudgedNotification = Readonly<{
+  input: NewNotification;
+  verdict: Result<NotificationVerdict, RepositoryError>;
+}>;
+
+/**
+ * Decide a notification ahead of recording it ({@link recordJudged}), beside
+ * the write it tells of. Only for a write that changes none of the checks: a
+ * new status does (its thread, its mentions), a new follow does not, as the
+ * policy counts a follower only after three days.
+ */
+export const judgeAhead = async (
+  env: Env,
+  input: NewNotification,
+): Promise<JudgedNotification> => ({
+  input,
+  verdict: await judgeNotification(notifyContracts(env), input),
+});
+
+export const recordJudged = (
+  env: Env,
+  { input, verdict }: JudgedNotification,
+): Promise<Result<void, RepositoryError>> => applyVerdict(notifyContracts(env), input, verdict);
+
 /**
  * The `MentionedPost` of a post that mentions `mentioned` (local account ids
  * and remote actor URIs) and replies to `replyTo`.
@@ -289,6 +371,16 @@ export const mentionedPost = (
   ],
 });
 
+const followNotification = (
+  followerId: string,
+  targetId: string,
+  follow: LocalFollow,
+): NewNotification => ({
+  accountId: targetId,
+  fromAccountId: followerId,
+  kind: LocalFollow.notificationKind(follow),
+});
+
 /** Notify the target of a follow `followAccount` created; following again does not notify. */
 export const notifyNewFollow = async (
   env: Env,
@@ -297,12 +389,16 @@ export const notifyNewFollow = async (
   written: FollowWrite,
 ): Promise<Result<void, RepositoryError>> =>
   written.kind === "Created"
-    ? notifyAccount(env, {
-        accountId: targetId,
-        fromAccountId: followerId,
-        kind: LocalFollow.notificationKind(written.follow),
-      })
+    ? notifyAccount(env, followNotification(followerId, targetId, written.follow))
     : ok(undefined);
+
+/** What a target hears of a follow about to be made, decided ahead ({@link judgeAhead}). */
+export const judgeNewFollow = (
+  env: Env,
+  followerId: string,
+  target: Readonly<{ id: string; locked: boolean }>,
+): Promise<JudgedNotification> =>
+  judgeAhead(env, followNotification(followerId, target.id, LocalFollow.initial(target.locked)));
 
 /**
  * The Notification entity the streaming API sends, as `GET
@@ -339,16 +435,19 @@ const screenSender = async (
   const localMention = notification.kind === "mention" && !notification.fromActorUri;
   // Every notification pays for these checks, so they run in one round; the
   // order of the decisions below is unchanged.
-  const [recipient, blocked, muted, blockedBySender, staff, involved] = await Promise.all([
-    localAccountPresentations(db, [recipientId]),
-    findBlock(db, recipientId, sender),
-    findActiveMute(db, recipientId, sender),
-    findRemoteBlock(db, notification.fromActorUri ?? "", recipientId),
-    localMention ? isStaffSender(db, notification.fromAccountId, recipientId) : ok(false),
-    notification.kind === "mention" && mentionedPost
-      ? silencesAnyOf(db, recipientId, mentionedPost.involvedAccounts)
-      : ok(false),
-  ]);
+  const actorUri = notification.fromActorUri;
+  const [recipient, blocked, muted, blockedBySender, staff, involved, domainBlocked] =
+    await Promise.all([
+      localAccountPresentations(db, [recipientId]),
+      findBlock(db, recipientId, sender),
+      findActiveMute(db, recipientId, sender),
+      findRemoteBlock(db, notification.fromActorUri ?? "", recipientId),
+      localMention ? isStaffSender(db, notification.fromAccountId, recipientId) : ok(false),
+      notification.kind === "mention" && mentionedPost
+        ? silencesAnyOf(db, recipientId, mentionedPost.involvedAccounts)
+        : ok(false),
+      actorUri ? isActorDomainBlocked(db, recipientId, actorUri) : ok(false),
+    ]);
   if (recipient.isErr()) {
     return err(recipient.error);
   }
@@ -383,15 +482,10 @@ const screenSender = async (
   if (involved.value) {
     return ok(DROP);
   }
-  const actorUri = notification.fromActorUri;
-  if (!actorUri) {
-    return ok(SCREEN);
-  }
-  const domainBlocked = await isActorDomainBlocked(db, recipientId, actorUri);
   if (domainBlocked.isErr()) {
     return err(domainBlocked.error);
   }
-  if (!domainBlocked.value) {
+  if (!actorUri || !domainBlocked.value) {
     return ok(SCREEN);
   }
   // The recipient's own follow outweighs its block of the sender's domain.

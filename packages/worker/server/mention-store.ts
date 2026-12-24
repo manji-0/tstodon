@@ -1,3 +1,6 @@
+import { and, eq, sql } from "drizzle-orm";
+import { literal, qb } from "./db/builder";
+import * as t from "./db/schema";
 import { z } from "zod";
 import { err, ok, type Result } from "neverthrow";
 import type { LocalAccount } from "@tstodon/domain";
@@ -9,28 +12,33 @@ import {
   type RepositoryError,
   runD1,
   runD1Batch,
-  sqlInJsonEach,
 } from "./d1";
 import { d1PrepareTyped, queryTyped } from "./typed-sql";
 import {
-  deleteRemoteStatusRemoteMentions as deleteRemoteStatusRemoteMentionsSql,
-  findStatusRemoteMention as findStatusRemoteMentionSql,
   insertRemoteStatusMentionsJson as insertRemoteStatusMentionsJsonSql,
-  insertRemoteStatusRemoteMentionsJson as insertRemoteStatusRemoteMentionsJsonSql,
   insertSilentRemoteStatusMentionsJson as insertSilentRemoteStatusMentionsJsonSql,
-  insertSilentStatusMentionsJson as insertSilentStatusMentionsJsonSql,
-  insertSilentStatusRemoteMentionsJson as insertSilentStatusRemoteMentionsJsonSql,
-  insertStatusMentionsJson as insertStatusMentionsJsonSql,
-  insertStatusRemoteMentionsJson as insertStatusRemoteMentionsJsonSql,
   listRemoteStatusMentions as listRemoteStatusMentionsSql,
-  listRemoteStatusRemoteMentions as listRemoteStatusRemoteMentionsSql,
   listShownRemoteStatusMentions as listShownRemoteStatusMentionsSql,
-  listStatusMentionsByIds as listStatusMentionsByIdsSql,
-  listStatusRemoteMentions as listStatusRemoteMentionsSql,
   silenceRemoteStatusMentionsExcept as silenceRemoteStatusMentionsExceptSql,
+} from "./db/queries/remote-status-mentions";
+import {
+  deleteRemoteStatusRemoteMentions as deleteRemoteStatusRemoteMentionsSql,
+  insertRemoteStatusRemoteMentionsJson as insertRemoteStatusRemoteMentionsJsonSql,
+  listRemoteStatusRemoteMentions as listRemoteStatusRemoteMentionsSql,
+} from "./db/queries/remote-status-remote-mentions";
+import {
+  insertSilentStatusMentionsJson as insertSilentStatusMentionsJsonSql,
+  insertStatusMentionsJson as insertStatusMentionsJsonSql,
+  listStatusMentionsByIds as listStatusMentionsByIdsSql,
   silenceStatusMentionsExcept as silenceStatusMentionsExceptSql,
+} from "./db/queries/status-mentions";
+import {
+  findStatusRemoteMention as findStatusRemoteMentionSql,
+  insertSilentStatusRemoteMentionsJson as insertSilentStatusRemoteMentionsJsonSql,
+  insertStatusRemoteMentionsJson as insertStatusRemoteMentionsJsonSql,
+  listStatusRemoteMentions as listStatusRemoteMentionsSql,
   silenceStatusRemoteMentionsExcept as silenceStatusRemoteMentionsExceptSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/status-remote-mentions";
 
 const StatusIdAccountIdRow = z.object({ status_id: z.string(), account_id: z.string() });
 const StatusIdActorUriRow = z.object({ status_id: z.string(), actor_uri: z.string() });
@@ -104,19 +112,25 @@ export const addDeliveredRemoteStatusMention = async (
   accountId: string,
 ): Promise<Result<boolean, RepositoryError>> => {
   const batched = await runD1Batch(db, [
-    db
-      .prepare(
-        `UPDATE remote_statuses SET visibility = 'limited', limited_from_direct = 1
-         WHERE id = ?1 AND visibility = 'direct' AND NOT EXISTS (
-           SELECT 1 FROM remote_status_mentions WHERE status_id = ?1 AND account_id = ?2
+    d1PrepareTyped(
+      db,
+      qb
+        .update(t.remoteStatuses)
+        .set({ visibility: "limited", limitedFromDirect: 1 })
+        .where(
+          and(
+            eq(t.remoteStatuses.id, statusId),
+            eq(t.remoteStatuses.visibility, literal("direct")),
+            sql`NOT EXISTS (
+           SELECT 1 FROM remote_status_mentions WHERE status_id = ${statusId} AND account_id = ${accountId}
          )`,
-      )
-      .bind(statusId, accountId),
-    db
-      .prepare(
-        "INSERT OR IGNORE INTO remote_status_mentions (status_id, account_id, silent) VALUES (?, ?, 1)",
-      )
-      .bind(statusId, accountId),
+          ),
+        ),
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO ${t.remoteStatusMentions} (status_id, account_id, silent) VALUES (${statusId}, ${accountId}, 1)`,
+    ),
   ]);
   return batched.map(([, inserted]) => (inserted?.meta.changes ?? 0) > 0);
 };
@@ -235,18 +249,27 @@ export const findMentionedAccounts = async (
   statusIds.length === 0
     ? ok(new Map<string, LocalAccount>())
     : runD1(async () => {
-        const { results } = await db
-          .prepare(
-            `SELECT id, username, access_email, display_name, locked, default_post_visibility,
-               default_quote_policy, public_key_pem, private_key_jwk, created_at,
-               COALESCE(bio_text, '') AS bio_text
-             FROM accounts WHERE id IN (
+        const { results } = await d1PrepareTyped(
+          db,
+          qb
+            .select({
+              id: t.accounts.id,
+              username: t.accounts.username,
+              access_email: t.accounts.accessEmail,
+              display_name: t.accounts.displayName,
+              locked: t.accounts.locked,
+              default_post_visibility: t.accounts.defaultPostVisibility,
+              default_quote_policy: t.accounts.defaultQuotePolicy,
+              public_key_pem: t.accounts.publicKeyPem,
+              private_key_jwk: t.accounts.privateKeyJwk,
+              created_at: t.accounts.createdAt,
+              bio_text: sql`COALESCE(${t.accounts.bioText}, '')`.as("bio_text"),
+            })
+            .from(t.accounts).where(sql`${t.accounts.id} IN (
                SELECT account_id FROM status_mentions
-               WHERE status_id ${sqlInJsonEach()} AND silent = 0
-             )`,
-          )
-          .bind(jsonStringArray(statusIds))
-          .all();
+               WHERE status_id IN (SELECT value FROM json_each(${jsonStringArray(statusIds)})) AND silent = 0
+             )`),
+        ).all();
         const accounts = okValues(parseRows(AccountRowSchema, results).map(accountFromRow));
         return new Map(accounts.map((account) => [account.id, account]));
       });

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { nowIso } from "./clock";
 import { runD1, type RepositoryError } from "./d1";
 import { customEmojiJson, type CustomEmoji, type UploadedCustomEmoji } from "./emoji";
+import type { Statement } from "./db/builder";
 import {
   deleteCustomEmoji as deleteCustomEmojiSql,
   findCustomEmojiById as findCustomEmojiByIdSql,
@@ -13,7 +14,7 @@ import {
   replaceCustomEmojiImage as replaceCustomEmojiImageSql,
   setCustomEmojiDisabled as setCustomEmojiDisabledSql,
   updateCustomEmojiAttributes as updateCustomEmojiAttributesSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/custom-emojis";
 import { customEmojis as configuredCustomEmojis } from "./runtime-config";
 import { databaseBinding } from "./read-batching";
 import { queryTyped, runTyped } from "./typed-sql";
@@ -124,10 +125,10 @@ const thenForgetRows = async <T>(
 
 const findOne = async (
   db: D1Database,
-  typed: { readonly sql: string; readonly values: ReadonlyArray<unknown> },
+  statement: Statement,
 ): Promise<Result<CustomEmojiRow | undefined, RepositoryError>> =>
   runD1(async () => {
-    const rows = await queryTyped(db, typed, CustomEmojiRowSchema);
+    const rows = await queryTyped(db, statement, CustomEmojiRowSchema);
     return rows[0];
   });
 

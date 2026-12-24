@@ -1,3 +1,6 @@
+import { sql } from "drizzle-orm";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { assertNever } from "@tstodon/core";
 import { Hostname } from "@tstodon/domain";
 import { z } from "zod";
@@ -11,7 +14,7 @@ import {
   insertAccountDomainBlock as insertAccountDomainBlockSql,
   listAccountDomainBlocks as listAccountDomainBlocksSql,
   pageAccountDomainBlocks as pageAccountDomainBlocksSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/account-domain-blocks";
 import type { MaxIdCursor } from "./id-cursor";
 import { queryTyped, runTyped } from "./typed-sql";
 
@@ -119,30 +122,28 @@ const previewStatement = (
 ): D1PreparedStatement => {
   switch (target.kind) {
     case "Local":
-      return db
-        .prepare(
-          `SELECT
-             (SELECT COUNT(*) FROM follows WHERE follower_account_id = ?1 AND kind = 'Accepted')
+      return d1PrepareTyped(
+        db,
+        sql`SELECT
+             (SELECT COUNT(*) FROM ${t.follows} WHERE follower_account_id = ${accountId} AND kind = 'Accepted')
                AS following_count,
-             (SELECT COUNT(*) FROM follows WHERE target_account_id = ?1 AND kind = 'Accepted')
+             (SELECT COUNT(*) FROM ${t.follows} WHERE target_account_id = ${accountId} AND kind = 'Accepted')
                AS followers_count`,
-        )
-        .bind(accountId);
+      );
     case "Domain":
-      return db
-        .prepare(
-          `SELECT
-             (SELECT COUNT(*) FROM outbound_follows o
-              JOIN remote_actors r ON r.actor_uri = o.actor_uri
-              WHERE o.account_id = ?1 AND o.state = 'Accepted' AND ?2 IN (r.host, r.uri_host))
+      return d1PrepareTyped(
+        db,
+        sql`SELECT
+             (SELECT COUNT(*) FROM ${t.outboundFollows} o
+              JOIN ${t.remoteActors} r ON r.actor_uri = o.actor_uri
+              WHERE o.account_id = ${accountId} AND o.state = 'Accepted' AND ${target.domain} IN (r.host, r.uri_host))
                AS following_count,
-             (SELECT COUNT(*) FROM remote_follows f
-              JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
-              WHERE f.target_account_id = ?1 AND f.follow_kind = 'Accepted'
-                AND ?2 IN (r.host, r.uri_host))
+             (SELECT COUNT(*) FROM ${t.remoteFollows} f
+              JOIN ${t.remoteActors} r ON r.actor_uri = f.remote_actor_uri
+              WHERE f.target_account_id = ${accountId} AND f.follow_kind = 'Accepted'
+                AND ${target.domain} IN (r.host, r.uri_host))
                AS followers_count`,
-        )
-        .bind(accountId, target.domain);
+      );
     default:
       return assertNever(target);
   }

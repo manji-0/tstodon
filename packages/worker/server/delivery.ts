@@ -49,20 +49,22 @@ export type EnqueueLocalActivityError =
  * Store `account`'s activity for its followers, Linked-Data-signed when
  * Mastodon would sign it ({@link deliveredActivity}), and queue the job that
  * lists their inboxes. With `synchronizeFollowers`, each POST carries a
- * `Collection-Synchronization` header (`synchronizesFollowers`).
+ * `Collection-Synchronization` header (`synchronizesFollowers`). `after` is an
+ * earlier write: the activity is signed beside it and stored once it is done.
  */
 export const enqueueLocalActivity = async (
   env: Env,
   account: LocalAccount,
   kind: string,
   payload: ApActivityDocumentJSON,
-  options: Readonly<{ synchronizeFollowers?: boolean }> = {},
+  options: Readonly<{ synchronizeFollowers?: boolean; after?: Promise<unknown> }> = {},
 ): Promise<Result<void, EnqueueLocalActivityError>> => {
   const accountId = account.id;
+  const [signed] = await Promise.all([deliveredActivity(env, account, payload), options.after]);
   const inserted = await insertOutboundActivity(env.DB, {
     signer: { kind: "Account", accountId },
     kind,
-    payload: await deliveredActivity(env, account, payload),
+    payload: signed,
     audience: "Followers",
     synchronizeFollowers: options.synchronizeFollowers === true,
   });

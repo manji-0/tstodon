@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import { ApiStatus } from "@tstodon/api";
 import { expectContract } from "../test/api-contract";
+import { plainSql } from "../test/sql-text";
 import { ALL_SCOPES, authHeaders, signedInAccount } from "../test/auth-fixture";
 import { processOutboxJob } from "./outbox-job";
 
@@ -76,7 +77,7 @@ const failingUpdateInserts = async <T>(run: () => Promise<T>): Promise<T> => {
         statement === null ? undefined : Reflect.get(Object(statement), "params");
       return (
         typeof sql === "string" &&
-        sql.includes("INSERT INTO outbound_activities") &&
+        plainSql(sql).includes("INSERT INTO outbound_activities") &&
         Array.isArray(params) &&
         params.includes("Update")
       );

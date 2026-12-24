@@ -27,6 +27,8 @@ The browser UI is Mastodon's own web app, vendored in `packages/worker/src` at t
 
 Hono handlers are a boundary: parse with Zod, call domain companions, map `Result` error `kind`s to HTTP. Domain transitions stay pure. A REST response is typed with its `@tstodon/api` type (never `Record<string, unknown>`); the Worker does not parse its own responses at runtime, its tests do (`expectContract` in `packages/worker/test/api-contract.ts`). The web UI imports `@tstodon/api` types type-only and values only from `@tstodon/api/values`, so Zod stays out of the client bundle.
 
+D1 statements are built with Drizzle ORM and run through `d1PrepareTyped` / `queryTyped` / `runTyped` (`packages/worker/server/typed-sql.ts`), never through Drizzle's own D1 driver or `void/db`. Named statements live in `packages/worker/server/db/queries/`, and `packages/worker/server/db/schema.ts` is generated from the migrations (`pnpm db:schema`, after every new one). See `docs/architecture/drizzle-conventions.md`.
+
 A use case that reads or writes storage takes each operation as a function-typed contract from `packages/domain` (beside its concept, e.g. `outbound-follow-store.ts`, `notification-resolver.ts`; no `ports/` directory), and the caller wires the D1 store function to it. See `docs/architecture/tstodon-architecture.md#read-and-write-contracts`.
 
 ## Zod discriminant conventions
@@ -38,7 +40,7 @@ These rules are for domain models (`packages/domain`) and the Worker's own schem
 - Compose nested `z.discriminatedUnion` instead of optional fields.
 - Look up a variant with `z.getDiscriminatedOption(union, kind)`.
 - Companion objects own `schema` and `parse`.
-- Parse unknown input with `schemaResult`; do not use `as` except `as const` and `as const satisfies Type` (`pnpm lint` fails on any other). `queryTyped` takes the row schema; JSON columns go through `parseJsonColumn` / `parseJsonText` in `server/json-column.ts`. A raw D1 call parses its rows the same way (`parseRows` from `server/d1.ts`): a type argument on `.all` / `.first` / `.raw` is an unchecked cast, and `scripts/check-d1-type-arguments.mjs` (run by `pnpm lint`, `pnpm check` and CI) fails on one outside tests.
+- Parse unknown input with `schemaResult`; do not use `as` except `as const` and `as const satisfies Type` (`pnpm lint` fails on any other). `queryTyped` takes the row schema; JSON columns go through `parseJsonColumn` / `parseJsonText` in `server/json-column.ts`. A raw D1 call parses its rows the same way (`parseRows` from `server/d1.ts`): a type argument on `.all` / `.first` / `.raw` is an unchecked cast, and `scripts/check-d1-access.mjs` (run by `pnpm lint`, `pnpm check` and CI) fails on one outside tests, and on SQL that goes round Drizzle.
 
 ## Development Commands
 
@@ -60,6 +62,7 @@ pnpm e2e:web
 pnpm bench
 pnpm bench:compare
 pnpm db:migrate:local
+pnpm db:schema
 pnpm wrangler:worker <args>
 pnpm run ci
 pnpm run deploy

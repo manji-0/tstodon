@@ -4,9 +4,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { expectContract } from "../test/api-contract";
 import { authHeaders } from "../test/auth-fixture";
 import { remoteActor } from "../test/remote-actor-fixture";
-import { z } from "zod";
-import { searchPeerDomains as searchPeerDomainsSql } from "./generated/prisma/sql";
-import { d1PrepareTyped } from "./typed-sql";
+import { queryPlan } from "../test/query-plan";
+import { searchPeerDomains as searchPeerDomainsSql } from "./db/queries/remote-actors";
 
 const search = async (q: string | undefined, headers: Record<string, string> = {}) => {
   const query = q === undefined ? "" : `?q=${encodeURIComponent(q)}`;
@@ -48,15 +47,7 @@ describe("GET /api/v1/peers/search", () => {
   });
 
   it("seeks remote actors by host instead of scanning them", async () => {
-    const typed = searchPeerDomainsSql("peersearch", 10);
-    const { results } = await d1PrepareTyped(env.DB, {
-      sql: `EXPLAIN QUERY PLAN ${typed.sql}`,
-      values: typed.values,
-    }).all();
-    const details = z
-      .array(z.object({ detail: z.string() }))
-      .parse(results)
-      .map((row) => row.detail);
+    const details = await queryPlan(searchPeerDomainsSql("peersearch", 10));
 
     expect(details.filter((detail) => /^SCAN remote_actors\b/.test(detail))).toEqual([]);
     expect(

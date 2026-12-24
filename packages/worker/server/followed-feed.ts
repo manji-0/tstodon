@@ -1,4 +1,7 @@
-import { SUPPRESSED_ACCOUNT_IDS_SQL, SUPPRESSED_ACTOR_URIS_SQL } from "./block-mute-store";
+import { type SQL, sql } from "drizzle-orm";
+import type { SQLiteTable } from "drizzle-orm/sqlite-core";
+import { suppressedAccountIds, suppressedActorUris } from "./block-mute-store";
+import * as t from "./db/schema";
 import { domainRestrictedActorSql, domainSuspendedActorSql } from "./domain-hidden-actors";
 import { type IdCursor, idCursorBounds } from "./id-cursor";
 import { ENTITY_ID_DIGITS } from "./ids";
@@ -16,25 +19,23 @@ export type ListFeed = Readonly<{
   repliesPolicy: ListRepliesPolicy;
 }>;
 
-type SqlFragment = Readonly<{ sql: string; binds: string[] }>;
-
 /**
  * Leaves out the local `statuses` rows of suspended authors before a feed's
  * `LIMIT`, as Mastodon unmerges a suspended account's statuses and boosts
  * from its followers' feeds. Others' boosts of them stay.
  */
-export const FEED_SUSPENDED_AUTHORS_SQL = `AND account_id NOT IN (
+export const FEED_SUSPENDED_AUTHORS_SQL = sql`AND account_id NOT IN (
   SELECT account_id FROM account_moderation WHERE moderation = 'Suspended'
 )`;
 
 /**
  * Local accounts on one of the viewer's exclusive lists, which Mastodon keeps
- * off the viewer's home. Takes the viewer id once.
+ * off the viewer's home.
  */
-export const EXCLUSIVE_LIST_MEMBER_ACCOUNTS_SQL = `(
+export const exclusiveListMemberAccounts = (viewerId: string): SQL => sql`(
   SELECT m.member_account_id FROM account_list_members m
   JOIN account_lists l ON l.id = m.list_id
-  WHERE l.account_id = ? AND l.exclusive <> 0
+  WHERE l.account_id = ${viewerId} AND l.exclusive <> 0
 )`;
 
 /**
@@ -43,31 +44,27 @@ export const EXCLUSIVE_LIST_MEMBER_ACCOUNTS_SQL = `(
  * nor a remote one it blocks, is blocked by or mutes, on a domain it blocks or
  * the instance suspends.
  */
-export const reblogOfShownAuthorSql = (viewerId: string, now: string): SqlFragment => {
-  const remoteAuthor =
-    "COALESCE((SELECT r.actor_uri FROM remote_statuses r WHERE r.id = statuses.reblog_of_remote_id), '')";
-  return {
-    sql: `COALESCE((SELECT t.account_id FROM statuses t WHERE t.id = statuses.reblog_of_id), '')
-          NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
-        AND ${remoteAuthor} NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-        AND NOT ${domainSuspendedActorSql(remoteAuthor)}`,
-    binds: [viewerId, viewerId, viewerId, now, viewerId, viewerId, viewerId, now, viewerId],
-  };
+export const reblogOfShownAuthorSql = (viewerId: string, now: string): SQL => {
+  const remoteAuthor = sql`COALESCE((SELECT r.actor_uri FROM remote_statuses r WHERE r.id = statuses.reblog_of_remote_id), '')`;
+  return sql`COALESCE((SELECT t.account_id FROM statuses t WHERE t.id = statuses.reblog_of_id), '')
+          NOT IN ${suppressedAccountIds(viewerId, now)}
+        AND ${remoteAuthor} NOT IN ${suppressedActorUris(viewerId, now)}
+        AND NOT ${domainSuspendedActorSql(remoteAuthor, viewerId)}`;
 };
 
-/** The local accounts the viewer blocks or mutes. Takes the viewer twice and the clock. */
-const BLOCKED_OR_MUTED_ACCOUNTS_SQL = `(
-  SELECT target_account_id FROM blocks WHERE blocker_account_id = ? AND target_account_id IS NOT NULL
+/** The local accounts the viewer blocks or mutes. */
+const blockedOrMutedAccounts = (viewerId: string, now: string): SQL => sql`(
+  SELECT target_account_id FROM blocks WHERE blocker_account_id = ${viewerId} AND target_account_id IS NOT NULL
   UNION ALL
   SELECT target_account_id FROM mutes
-    WHERE account_id = ? AND target_account_id IS NOT NULL AND (expires_at IS NULL OR expires_at > ?)
+    WHERE account_id = ${viewerId} AND target_account_id IS NOT NULL AND (expires_at IS NULL OR expires_at > ${now})
 )`;
 
-/** The actors the viewer blocks or mutes. Takes the viewer twice and the clock. */
-const BLOCKED_OR_MUTED_ACTORS_SQL = `(
-  SELECT target_actor_uri FROM blocks WHERE blocker_account_id = ?
+/** The actors the viewer blocks or mutes. */
+const blockedOrMutedActors = (viewerId: string, now: string): SQL => sql`(
+  SELECT target_actor_uri FROM blocks WHERE blocker_account_id = ${viewerId}
   UNION ALL
-  SELECT target_actor_uri FROM mutes WHERE account_id = ? AND (expires_at IS NULL OR expires_at > ?)
+  SELECT target_actor_uri FROM mutes WHERE account_id = ${viewerId} AND (expires_at IS NULL OR expires_at > ${now})
 )`;
 
 /**
@@ -83,35 +80,29 @@ const BLOCKED_OR_MUTED_ACTORS_SQL = `(
 export const mentionsBlockedOrMutedSql = (
   viewerId: string,
   now: string,
-  status: Readonly<{ local?: string; remote?: string }>,
-): SqlFragment => {
-  const binds = [viewerId, viewerId, now];
-  const probe = (table: string, id: string, target: string): SqlFragment => ({
-    sql: `EXISTS (SELECT 1 FROM ${table} m WHERE m.status_id = ${id} AND ${target})`,
-    binds,
-  });
-  const accounts = `+m.account_id IN ${BLOCKED_OR_MUTED_ACCOUNTS_SQL}`;
-  const actors = `+m.actor_uri IN ${BLOCKED_OR_MUTED_ACTORS_SQL}`;
+  status: Readonly<{ local?: SQL; remote?: SQL }>,
+): SQL => {
+  const probe = (table: SQLiteTable, id: SQL, target: SQL): SQL =>
+    sql`EXISTS (SELECT 1 FROM ${table} m WHERE m.status_id = ${id} AND ${target})`;
+  const accounts = sql`+m.account_id IN ${blockedOrMutedAccounts(viewerId, now)}`;
+  const actors = sql`+m.actor_uri IN ${blockedOrMutedActors(viewerId, now)}`;
   const probes = [
     ...(status.local === undefined
       ? []
       : [
           // A silent mention is not an active one (`Mention.active`).
-          probe("status_mentions", status.local, `m.silent = 0 AND ${accounts}`),
-          probe("status_remote_mentions", status.local, `m.silent = 0 AND ${actors}`),
+          probe(t.statusMentions, status.local, sql`m.silent = 0 AND ${accounts}`),
+          probe(t.statusRemoteMentions, status.local, sql`m.silent = 0 AND ${actors}`),
         ]),
     ...(status.remote === undefined
       ? []
       : [
           // A silent mention is not an active one (`Mention.active`).
-          probe("remote_status_mentions", status.remote, `m.silent = 0 AND ${accounts}`),
-          probe("remote_status_remote_mentions", status.remote, actors),
+          probe(t.remoteStatusMentions, status.remote, sql`m.silent = 0 AND ${accounts}`),
+          probe(t.remoteStatusRemoteMentions, status.remote, actors),
         ]),
   ];
-  return {
-    sql: `(${probes.map((part) => part.sql).join(" OR ")})`,
-    binds: probes.flatMap((part) => part.binds),
-  };
+  return sql`(${sql.join(probes, sql` OR `)})`;
 };
 
 /**
@@ -119,12 +110,9 @@ export const mentionsBlockedOrMutedSql = (
  * viewer blocks or mutes ({@link mentionsBlockedOrMutedSql}), except the
  * viewer's own, which Mastodon's `filter_from_home` keeps whatever they hold.
  */
-export const feedLocalMentionsSql = (viewerId: string, now: string): SqlFragment => {
-  const hidden = mentionsBlockedOrMutedSql(viewerId, now, { local: "statuses.id" });
-  return {
-    sql: `AND (statuses.account_id = ? OR NOT ${hidden.sql})`,
-    binds: [viewerId, ...hidden.binds],
-  };
+export const feedLocalMentionsSql = (viewerId: string, now: string): SQL => {
+  const hidden = mentionsBlockedOrMutedSql(viewerId, now, { local: sql`statuses.id` });
+  return sql`AND (statuses.account_id = ${viewerId} OR NOT ${hidden})`;
 };
 
 /**
@@ -135,25 +123,22 @@ export const feedLocalMentionsSql = (viewerId: string, now: string): SqlFragment
  * or the boosted status mentions an account the viewer blocks or mutes.
  * Notes pass.
  */
-export const feedLocalReblogsSql = (viewerId: string, now: string): SqlFragment => {
+export const feedLocalReblogsSql = (viewerId: string, now: string): SQL => {
   const shown = reblogOfShownAuthorSql(viewerId, now);
   const mentions = mentionsBlockedOrMutedSql(viewerId, now, {
-    local: "statuses.reblog_of_id",
-    remote: "statuses.reblog_of_remote_id",
+    local: sql`statuses.reblog_of_id`,
+    remote: sql`statuses.reblog_of_remote_id`,
   });
-  return {
-    sql: `AND (
-      statuses.kind <> 'LocalReblog' OR statuses.account_id = ? OR (
+  return sql`AND (
+      statuses.kind <> 'LocalReblog' OR statuses.account_id = ${viewerId} OR (
         statuses.account_id NOT IN (
           SELECT target_account_id FROM follows
-          WHERE follower_account_id = ? AND kind = 'Accepted' AND reblogs = 0
+          WHERE follower_account_id = ${viewerId} AND kind = 'Accepted' AND reblogs = 0
         )
-        AND ${shown.sql}
-        AND NOT ${mentions.sql}
+        AND ${shown}
+        AND NOT ${mentions}
       )
-    )`,
-    binds: [viewerId, viewerId, ...shown.binds, ...mentions.binds],
-  };
+    )`;
 };
 
 /**
@@ -163,42 +148,34 @@ export const feedLocalReblogsSql = (viewerId: string, now: string): SqlFragment 
  */
 const FOLLOWED_TAG_SIDES = {
   Local: {
-    tags: "local_status_tags",
-    notes: "statuses",
-    shown: (): SqlFragment => ({
-      sql: "+n.kind = 'LocalNote' AND +n.visibility = 'public' AND n.account_id NOT IN hidden",
-      binds: [],
-    }),
+    tags: t.localStatusTags,
+    notes: t.statuses,
+    shown: (): SQL =>
+      sql`+n.kind = 'LocalNote' AND +n.visibility = 'public' AND n.account_id NOT IN hidden`,
     /**
-     * The authors home leaves out ({@link SUPPRESSED_ACCOUNT_IDS_SQL}) and
+     * The authors home leaves out ({@link suppressedAccountIds}) and
      * those the instance limits. Members of the viewer's exclusive lists
      * stay, as `filter_from_tags?` does not read those lists.
      */
-    hidden: (viewerId: string, now: string): SqlFragment => ({
-      sql: `SELECT * FROM ${SUPPRESSED_ACCOUNT_IDS_SQL}
+    hidden: (viewerId: string, now: string): SQL =>
+      sql`SELECT * FROM ${suppressedAccountIds(viewerId, now)}
         UNION SELECT account_id FROM account_moderation WHERE moderation IN ('Silenced', 'Suspended')`,
-      binds: [viewerId, viewerId, viewerId, now],
-    }),
   },
   Remote: {
-    tags: "remote_status_tags",
-    notes: "remote_statuses",
+    tags: t.remoteStatusTags,
+    notes: t.remoteStatuses,
     /** Not on a domain the viewer blocks or the instance limits, nor by a `hidden` actor. */
-    shown: (viewerId: string): SqlFragment => ({
-      sql: `+n.visibility = 'public' AND n.actor_uri NOT IN hidden
-        AND NOT ${domainRestrictedActorSql("n.actor_uri")}`,
-      binds: [viewerId],
-    }),
+    shown: (viewerId: string): SQL =>
+      sql`+n.visibility = 'public' AND n.actor_uri NOT IN hidden
+        AND NOT ${domainRestrictedActorSql(sql`n.actor_uri`, viewerId)}`,
     /**
      * The actors the viewer blocks or mutes or that block it. Followed actors stay: the
      * hashtag brings their notes the followed-actor query leaves out (an
      * exclusive list's, a reply to a stranger's, another language's), and
      * home drops the notes both queries list once.
      */
-    hidden: (viewerId: string, now: string): SqlFragment => ({
-      sql: `SELECT * FROM ${SUPPRESSED_ACTOR_URIS_SQL}`,
-      binds: [viewerId, viewerId, viewerId, now],
-    }),
+    hidden: (viewerId: string, now: string): SQL =>
+      sql`SELECT * FROM ${suppressedActorUris(viewerId, now)}`,
   },
 } as const;
 
@@ -227,19 +204,22 @@ export const HOME_FOLLOWED_TAG_LIMIT = 1000;
  * key rather than from every hashtag the viewer follows: ranking the follow
  * against the limit would read the follows newer than it, so a viewer past
  * the limit hears an entry under an older hashtag that a page does not
- * show. Binds the viewer, then the entry for `onlyId`.
+ * show.
  */
-const followedTagsCte = (tags: string, onlyId: boolean): string => {
-  const floor = `printf('%0${ENTITY_ID_DIGITS}d',
+const followedTagsCte = (
+  viewerId: string,
+  only?: Readonly<{ tags: SQLiteTable; id: string }>,
+): SQL => {
+  const floor = sql`printf('%0${sql.raw(String(ENTITY_ID_DIGITS))}d',
       CAST(round((julianday(f.created_at) - 2440587.5) * 86400000) AS INTEGER) << 16) AS floor`;
-  return onlyId
-    ? `ft AS (
+  return only
+    ? sql`ft AS (
       SELECT f.tag_name, ${floor} FROM followed_tags f
-      WHERE f.account_id = ? AND f.tag_name IN (SELECT tag FROM ${tags} WHERE status_id = ?)
+      WHERE f.account_id = ${viewerId} AND f.tag_name IN (SELECT tag FROM ${only.tags} WHERE status_id = ${only.id})
     )`
-    : `ft AS (
-      SELECT f.tag_name, ${floor} FROM followed_tags f WHERE f.account_id = ?
-      ORDER BY f.created_at DESC, f.rowid LIMIT ${HOME_FOLLOWED_TAG_LIMIT}
+    : sql`ft AS (
+      SELECT f.tag_name, ${floor} FROM followed_tags f WHERE f.account_id = ${viewerId}
+      ORDER BY f.created_at DESC, f.rowid LIMIT ${sql.raw(String(HOME_FOLLOWED_TAG_LIMIT))}
     )`;
 };
 
@@ -252,27 +232,32 @@ const followedTagsCte = (tags: string, onlyId: boolean): string => {
 const tagIndexBounds = (
   cursor: IdCursor,
   horizon: boolean,
-): Readonly<{ bounds: readonly [string, string]; sql: string }> => {
+): Readonly<{ bounds: readonly [string, string]; within: SQL }> => {
   const { onlyId, after, before, ascending } = idCursorBounds(cursor);
   if (onlyId.length > 0) {
     return {
       bounds: [onlyId, ""],
-      sql: "t.status_id = (SELECT lo FROM c) AND t.status_id >= ft.floor",
+      within: sql`t.status_id = (SELECT lo FROM c) AND t.status_id >= ft.floor`,
     };
   }
   const lower = [
-    "ft.floor",
-    ...(after.length > 0 ? ["(SELECT lo FROM c)"] : []),
-    ...(horizon && !ascending ? ["(SELECT h FROM w)"] : []),
+    sql`ft.floor`,
+    ...(after.length > 0 ? [sql`(SELECT lo FROM c)`] : []),
+    ...(horizon && !ascending ? [sql`(SELECT h FROM w)`] : []),
   ];
   return {
     bounds: [after, before],
-    sql: [
-      `t.status_id >= ${lower.length > 1 ? `max(${lower.join(", ")})` : lower[0]}`,
-      ...(after.length > 0 ? ["t.status_id <> (SELECT lo FROM c)"] : []),
-      ...(before.length > 0 ? ["t.status_id < (SELECT hi FROM c)"] : []),
-      ...(horizon && ascending ? ["t.status_id <= (SELECT h FROM w)"] : []),
-    ].join(" AND "),
+    within: sql.join(
+      [
+        lower.length > 1
+          ? sql`t.status_id >= max(${sql.join(lower, sql`, `)})`
+          : sql`t.status_id >= ft.floor`,
+        ...(after.length > 0 ? [sql`t.status_id <> (SELECT lo FROM c)`] : []),
+        ...(before.length > 0 ? [sql`t.status_id < (SELECT hi FROM c)`] : []),
+        ...(horizon && ascending ? [sql`t.status_id <= (SELECT h FROM w)`] : []),
+      ],
+      sql` AND `,
+    ),
   };
 };
 
@@ -289,48 +274,49 @@ const tagIndexBounds = (
  * Hidden notes count, so a hidden flood costs a bounded read. One row,
  * `horizon`.
  */
-export const followedTagHorizonSql = (
-  viewerId: string,
-  cursor: IdCursor,
-  limit: number,
-): SqlFragment => {
-  const { bounds, sql: within } = tagIndexBounds(cursor, false);
+export const followedTagHorizonSql = (viewerId: string, cursor: IdCursor, limit: number): SQL => {
+  const { bounds, within } = tagIndexBounds(cursor, false);
   const { after, before, ascending } = idCursorBounds(cursor);
-  const order = ascending ? "ASC" : "DESC";
+  const order = ascending ? sql`ASC` : sql`DESC`;
   const deep = Math.max(1, Math.trunc(limit) * HOME_FOLLOWED_TAG_DEPTH) - 1;
   // The entry after `ft.id` replaces the cursor's bound on the side the merge
   // walks from, so SQLite seeks from it rather than scan to it.
-  const past = ascending
-    ? ["t.status_id > ft.id", ...(before.length > 0 ? ["t.status_id < (SELECT hi FROM c)"] : [])]
-    : [
-        "t.status_id < ft.id",
-        `t.status_id >= ${after.length > 0 ? "max(ft.floor, (SELECT lo FROM c))" : "ft.floor"}`,
-        ...(after.length > 0 ? ["t.status_id <> (SELECT lo FROM c)"] : []),
-      ];
-  const next = (tags: string, where: string): string => `(
+  const past = sql.join(
+    ascending
+      ? [
+          sql`t.status_id > ft.id`,
+          ...(before.length > 0 ? [sql`t.status_id < (SELECT hi FROM c)`] : []),
+        ]
+      : [
+          sql`t.status_id < ft.id`,
+          after.length > 0
+            ? sql`t.status_id >= max(ft.floor, (SELECT lo FROM c))`
+            : sql`t.status_id >= ft.floor`,
+          ...(after.length > 0 ? [sql`t.status_id <> (SELECT lo FROM c)`] : []),
+        ],
+    sql` AND `,
+  );
+  const next = (tags: SQLiteTable, where: SQL): SQL => sql`(
       SELECT t.status_id FROM ${tags} t
       WHERE t.tag = ft.tag_name AND ${where}
       ORDER BY t.status_id ${order} LIMIT 1
     )`;
-  return {
-    sql: `WITH RECURSIVE ${followedTagsCte("", false)}, c(lo, hi) AS (SELECT ?, ?),
+  return sql`WITH RECURSIVE ${followedTagsCte(viewerId)}, c(lo, hi) AS (SELECT ${bounds[0]}, ${bounds[1]}),
       merged(id, side, tag_name, floor) AS (
         SELECT * FROM (
-          SELECT ${next("local_status_tags", within)} AS id, 0, tag_name, floor FROM ft
-          UNION ALL SELECT ${next("remote_status_tags", within)}, 1, tag_name, floor FROM ft
+          SELECT ${next(t.localStatusTags, within)} AS id, 0, tag_name, floor FROM ft
+          UNION ALL SELECT ${next(t.remoteStatusTags, within)}, 1, tag_name, floor FROM ft
         ) WHERE id IS NOT NULL
         UNION ALL SELECT CASE ft.side
-            WHEN 0 THEN ${next("local_status_tags", past.join(" AND "))}
-            ELSE ${next("remote_status_tags", past.join(" AND "))}
+            WHEN 0 THEN ${next(t.localStatusTags, past)}
+            ELSE ${next(t.remoteStatusTags, past)}
           END, ft.side, ft.tag_name, ft.floor
         FROM merged AS ft WHERE ft.id IS NOT NULL
         ORDER BY 1 ${order}
       )
       SELECT (
-        SELECT DISTINCT id FROM merged WHERE id IS NOT NULL LIMIT 1 OFFSET ${deep}
-      ) AS horizon`,
-    binds: [viewerId, ...bounds],
-  };
+        SELECT DISTINCT id FROM merged WHERE id IS NOT NULL LIMIT 1 OFFSET ${sql.raw(String(deep))}
+      ) AS horizon`;
 };
 
 /**
@@ -352,43 +338,34 @@ export const followedTagNoteIdsSql = (
   now: string,
   cursor: IdCursor,
   horizon: string | undefined,
-): SqlFragment => {
+): SQL => {
   const { tags, notes } = FOLLOWED_TAG_SIDES[side];
   const shown = FOLLOWED_TAG_SIDES[side].shown(viewerId);
   const hidden = FOLLOWED_TAG_SIDES[side].hidden(viewerId, now);
-  const { bounds, sql: within } = tagIndexBounds(cursor, horizon !== undefined);
+  const { bounds, within } = tagIndexBounds(cursor, horizon !== undefined);
   const { onlyId } = idCursorBounds(cursor);
-  return {
-    sql: `(
-      WITH ${followedTagsCte(tags, onlyId.length > 0)}, c(lo, hi) AS (SELECT ?, ?), w(h) AS (SELECT ?),
+  return sql`(
+      WITH ${followedTagsCte(viewerId, onlyId.length > 0 ? { tags, id: onlyId } : undefined)},
+      c(lo, hi) AS (SELECT ${bounds[0]}, ${bounds[1]}), w(h) AS (SELECT ${horizon ?? ""}),
       hidden(id) AS MATERIALIZED (
-        ${hidden.sql}
+        ${hidden}
       )
       SELECT DISTINCT t.status_id FROM ft
       CROSS JOIN ${tags} t
       CROSS JOIN ${notes} n ON n.id = t.status_id
-      WHERE t.tag = ft.tag_name AND ${within} AND ${shown.sql}
-    )`,
-    binds: [
-      viewerId,
-      ...(onlyId.length > 0 ? [onlyId] : []),
-      ...bounds,
-      horizon ?? "",
-      ...hidden.binds,
-      ...shown.binds,
-    ],
-  };
+      WHERE t.tag = ft.tag_name AND ${within} AND ${shown}
+    )`;
 };
 
 /**
  * The local `statuses` rows a feed of the viewer keeps by the viewer's follow
  * of their author: a follow with `languages[]` keeps statuses in those
  * languages and ones without a language, as Mastodon's `FeedManager` does on
- * home and lists. Takes the viewer id once.
+ * home and lists.
  */
-export const FEED_LANGUAGES_SQL = `AND NOT EXISTS (
+export const feedLanguagesSql = (viewerId: string): SQL => sql`AND NOT EXISTS (
   SELECT 1 FROM follows f
-  WHERE f.follower_account_id = ? AND f.kind = 'Accepted'
+  WHERE f.follower_account_id = ${viewerId} AND f.kind = 'Accepted'
     AND f.target_account_id = statuses.account_id
     AND f.languages_json <> '[]'
     AND COALESCE(statuses.language, '') <> ''
@@ -399,22 +376,16 @@ export const FEED_LANGUAGES_SQL = `AND NOT EXISTS (
  * Narrows the follow `f` to the feed's follows: a list's members, and for
  * home all but those on one of the viewer's exclusive lists.
  */
-export const feedFollowSql = (feed: FollowedFeed): SqlFragment => {
+export const feedFollowSql = (feed: FollowedFeed): SQL => {
   switch (feed.kind) {
     case "Home":
-      return {
-        sql: `AND f.id NOT IN (
+      return sql`AND f.id NOT IN (
           SELECT m.outbound_follow_id FROM account_list_remote_members m
           JOIN account_lists l ON l.id = m.list_id
           WHERE l.exclusive <> 0 AND l.account_id = f.account_id
-        )`,
-        binds: [],
-      };
+        )`;
     case "List":
-      return {
-        sql: "AND f.id IN (SELECT outbound_follow_id FROM account_list_remote_members WHERE list_id = ?)",
-        binds: [feed.listId],
-      };
+      return sql`AND f.id IN (SELECT outbound_follow_id FROM account_list_remote_members WHERE list_id = ${feed.listId})`;
   }
 };
 
@@ -426,18 +397,21 @@ export const feedFollowSql = (feed: FollowedFeed): SqlFragment => {
  * answers its own author.
  */
 type ReplyParent = Readonly<{
-  isReply: string;
-  account: string;
-  actor: string;
-  self: string;
+  isReply: SQL;
+  account: SQL;
+  actor: SQL;
+  self: SQL;
 }>;
 
-const FOLLOWED_ACCOUNTS_SQL = `(SELECT target_account_id FROM follows WHERE follower_account_id = ? AND kind = 'Accepted')`;
-const FOLLOWED_ACTORS_SQL = `(SELECT actor_uri FROM outbound_follows WHERE account_id = ? AND state = 'Accepted')`;
-const LIST_ACCOUNTS_SQL = `(SELECT member_account_id FROM account_list_members WHERE list_id = ?)`;
-const LIST_ACTORS_SQL = `(SELECT f.actor_uri FROM outbound_follows f
+const followedAccounts = (viewerId: string): SQL =>
+  sql`(SELECT target_account_id FROM follows WHERE follower_account_id = ${viewerId} AND kind = 'Accepted')`;
+const followedActors = (viewerId: string): SQL =>
+  sql`(SELECT actor_uri FROM outbound_follows WHERE account_id = ${viewerId} AND state = 'Accepted')`;
+const listAccounts = (listId: string): SQL =>
+  sql`(SELECT member_account_id FROM account_list_members WHERE list_id = ${listId})`;
+const listActors = (listId: string): SQL => sql`(SELECT f.actor_uri FROM outbound_follows f
   JOIN account_list_remote_members m ON m.outbound_follow_id = f.id
-  WHERE m.list_id = ? AND f.state = 'Accepted')`;
+  WHERE m.list_id = ${listId} AND f.state = 'Accepted')`;
 
 /** Whose replies a feed keeps; home's are the ones a list with `followed` keeps. */
 type RepliesFeed = Readonly<{ kind: "Home" }> | ListFeed;
@@ -452,57 +426,49 @@ type RepliesFeed = Readonly<{ kind: "Home" }> | ListFeed;
  * is dropped, as Mastodon drops one without an `in_reply_to_account_id`. Non-replies are never
  * touched.
  */
-const repliesSql = (feed: RepliesFeed, viewerId: string, parent: ReplyParent): SqlFragment => {
-  const account = (test: string, bind: string): SqlFragment => ({
-    sql: `${parent.account} ${test}`,
-    binds: [bind],
-  });
-  const actor = (test: string, bind: string): SqlFragment => ({
-    sql: `${parent.actor} ${test}`,
-    binds: [bind],
-  });
+const repliesSql = (feed: RepliesFeed, viewerId: string, parent: ReplyParent): SQL => {
   const followed = [
-    account(`IN ${FOLLOWED_ACCOUNTS_SQL}`, viewerId),
-    actor(`IN ${FOLLOWED_ACTORS_SQL}`, viewerId),
+    sql`${parent.account} IN ${followedAccounts(viewerId)}`,
+    sql`${parent.actor} IN ${followedActors(viewerId)}`,
   ];
-  const byPolicy = (list: ListFeed): SqlFragment[] => {
+  const byPolicy = (list: ListFeed): SQL[] => {
     switch (list.repliesPolicy) {
       case "followed":
         return followed;
       case "list":
         return [
-          account(`IN ${LIST_ACCOUNTS_SQL}`, list.listId),
-          actor(`IN ${LIST_ACTORS_SQL}`, list.listId),
+          sql`${parent.account} IN ${listAccounts(list.listId)}`,
+          sql`${parent.actor} IN ${listActors(list.listId)}`,
         ];
       case "none":
         return [];
     }
   };
-  const kept: SqlFragment[] = [
-    account("= ?", viewerId),
-    { sql: parent.self, binds: [] },
+  const kept: SQL[] = [
+    sql`${parent.account} = ${viewerId}`,
+    parent.self,
     ...(feed.kind === "Home" ? followed : byPolicy(feed)),
   ];
-  return {
-    sql: `AND (NOT ${parent.isReply} OR ${kept.map((part) => `(${part.sql})`).join(" OR ")})`,
-    binds: kept.flatMap((part) => part.binds),
-  };
+  return sql`AND (NOT ${parent.isReply} OR ${sql.join(
+    kept.map((part) => sql`(${part})`),
+    sql` OR `,
+  )})`;
 };
 
 /** Which replies of the remote status `s` the feed keeps. */
-export const feedRepliesSql = (feed: FollowedFeed, viewerId: string): SqlFragment =>
+export const feedRepliesSql = (feed: FollowedFeed, viewerId: string): SQL =>
   repliesSql(feed, viewerId, {
-    isReply: "(s.in_reply_to_uri IS NOT NULL)",
-    account: "s.in_reply_to_account_id",
-    actor: "s.in_reply_to_actor_uri",
-    self: "s.in_reply_to_actor_uri = s.actor_uri",
+    isReply: sql`(s.in_reply_to_uri IS NOT NULL)`,
+    account: sql`s.in_reply_to_account_id`,
+    actor: sql`s.in_reply_to_actor_uri`,
+    self: sql`s.in_reply_to_actor_uri = s.actor_uri`,
   });
 
 /** Which replies of the local `statuses` row the feed keeps. */
-export const feedLocalRepliesSql = (feed: RepliesFeed, viewerId: string): SqlFragment =>
+export const feedLocalRepliesSql = (feed: RepliesFeed, viewerId: string): SQL =>
   repliesSql(feed, viewerId, {
-    isReply: "(statuses.in_reply_to_id IS NOT NULL OR statuses.in_reply_to_uri IS NOT NULL)",
-    account: "statuses.in_reply_to_account_id",
-    actor: "statuses.in_reply_to_actor_uri",
-    self: "statuses.in_reply_to_account_id = statuses.account_id",
+    isReply: sql`(statuses.in_reply_to_id IS NOT NULL OR statuses.in_reply_to_uri IS NOT NULL)`,
+    account: sql`statuses.in_reply_to_account_id`,
+    actor: sql`statuses.in_reply_to_actor_uri`,
+    self: sql`statuses.in_reply_to_account_id = statuses.account_id`,
   });

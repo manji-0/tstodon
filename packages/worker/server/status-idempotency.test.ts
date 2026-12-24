@@ -1,6 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { Hono } from "hono";
 import { describe, expect, it } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { z } from "zod";
 import { ApiAccount } from "@tstodon/api";
 import { schemaResult } from "@tstodon/core";
@@ -124,10 +125,10 @@ describe("status idempotency", () => {
       get: (db, property) => {
         if (property === "prepare") {
           return (query: string) => {
-            if (/INSERT INTO statuses/i.test(query)) {
+            if (/INSERT INTO statuses/i.test(plainSql(query))) {
               statusWritten = true;
             }
-            if (firstRequest && statusWritten && /FROM account_moderation/i.test(query)) {
+            if (firstRequest && statusWritten && /FROM account_moderation/i.test(plainSql(query))) {
               renderFailed = true;
               throw new Error("D1 unavailable");
             }

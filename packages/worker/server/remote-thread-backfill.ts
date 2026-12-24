@@ -25,7 +25,7 @@ import {
   listCachedRemoteStatusUris,
   listRemoteThreadLevel,
   stampRemoteStatusRepliesFetched,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-statuses";
 import { nowInstant } from "./clock";
 import { findRemoteStatusReplyTargetByObjectUri } from "./remote-reply-store";
 import { refreshFetchedNote } from "./remote-update";

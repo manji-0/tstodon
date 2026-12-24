@@ -8,7 +8,7 @@ import {
   deleteRemoteFeaturedTags as deleteRemoteFeaturedTagsSql,
   insertRemoteFeaturedTag as insertRemoteFeaturedTagSql,
   listRemoteFeaturedTags as listRemoteFeaturedTagsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-featured-tags";
 import { queryTyped, runTyped, runTypedBatch } from "./typed-sql";
 
 /**

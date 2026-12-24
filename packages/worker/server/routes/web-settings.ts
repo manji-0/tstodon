@@ -3,7 +3,7 @@ import { ApiUpdateWebSettingsParamsSchema } from "@tstodon/api";
 import { warmSchemas } from "@tstodon/core";
 import { nowIso } from "../clock";
 import { runD1 } from "../d1";
-import { upsertWebSettings } from "../generated/prisma/sql";
+import { upsertWebSettings } from "../db/queries/web-settings";
 import { jsonAuthError, jsonRepositoryError, requireUser } from "../http";
 import { readParams } from "../request-params";
 import { runTyped } from "../typed-sql";

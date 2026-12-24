@@ -1,9 +1,13 @@
+import { eq, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
 import { parseRows, runD1, type RepositoryError } from "./d1";
 import { domainPolicyCopy, readDomainPolicy } from "./domain-policy-revision";
-import { listAllowedDomains as listAllowedDomainsSql } from "./generated/prisma/sql";
+import { listAllowedDomains as listAllowedDomainsSql } from "./db/queries/domain-allows";
 import { idCursorFragment, type IdCursor } from "./id-cursor";
 import { newEntityId } from "./ids";
 
@@ -13,7 +17,7 @@ export type DomainAllowRow = Readonly<{
   createdAt: string;
 }>;
 
-const SELECT = "id, domain, created_at";
+const SELECT = sql`id, domain, created_at`;
 
 const DomainAllowDbRow = z.object({ id: z.string(), domain: z.string(), created_at: z.string() });
 
@@ -32,11 +36,11 @@ export const listDomainAllows = async (
   cursor: IdCursor = {},
 ): Promise<Result<ReadonlyArray<DomainAllowRow>, RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(`SELECT ${SELECT} FROM domain_allows ${where} ${order} LIMIT ?`)
-      .bind(...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${SELECT} FROM domain_allows ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return parseRows(DomainAllowDbRow, results).map(toRow);
   });
 
@@ -45,10 +49,10 @@ export const findDomainAllowById = async (
   id: string,
 ): Promise<Result<DomainAllowRow | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(`SELECT ${SELECT} FROM domain_allows WHERE id = ? LIMIT 1`)
-      .bind(id)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${SELECT} FROM domain_allows WHERE id = ${id} LIMIT 1`,
+    ).all();
     const row = parseRows(DomainAllowDbRow, results)[0];
     return row ? toRow(row) : undefined;
   });
@@ -62,14 +66,12 @@ export const insertDomainAllow = async (
   domain: string,
 ): Promise<Result<DomainAllowRow, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `INSERT INTO domain_allows (id, domain, created_at) VALUES (?, ?, ?)
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`INSERT INTO domain_allows (id, domain, created_at) VALUES (${newEntityId()}, ${domain}, ${nowIso()})
          ON CONFLICT(domain) DO UPDATE SET domain = excluded.domain
          RETURNING ${SELECT}`,
-      )
-      .bind(newEntityId(), domain, nowIso())
-      .all();
+    ).all();
     const row = parseRows(DomainAllowDbRow, results)[0];
     if (!row) {
       throw new Error("domain allow insert returned no row");
@@ -82,10 +84,13 @@ export const deleteDomainAllow = async (
   id: string,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare("DELETE FROM domain_allows WHERE id = ? RETURNING id")
-      .bind(id)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .delete(t.domainAllows)
+        .where(eq(t.domainAllows.id, id))
+        .returning({ id: t.domainAllows.id }),
+    ).all();
     return parseRows(IdRow, results).length > 0;
   });
 

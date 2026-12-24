@@ -1,3 +1,7 @@
+import { and, eq, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import {
   type ApiMediaAttachmentJSON,
   type ApiScheduledStatusJSON,
@@ -78,7 +82,7 @@ const rowFromRow = (
   };
 };
 
-const SELECT = "id, account_id, params_json, scheduled_at, created_at";
+const SELECT = sql`id, account_id, params_json, scheduled_at, created_at`;
 
 export const insertScheduledStatus = async (
   db: D1Database,
@@ -91,13 +95,17 @@ export const insertScheduledStatus = async (
   runD1(async () => {
     const id = newEntityId();
     const now = nowIso();
-    await db
-      .prepare(
-        `INSERT INTO scheduled_statuses (id, account_id, params_json, scheduled_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(id, input.accountId, JSON.stringify(input.params), input.scheduledAt, now, now)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb.insert(t.scheduledStatuses).values({
+        id: id,
+        accountId: input.accountId,
+        paramsJson: JSON.stringify(input.params),
+        scheduledAt: input.scheduledAt,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    ).run();
     return {
       id,
       accountId: input.accountId,
@@ -114,14 +122,12 @@ export const listScheduledStatuses = async (
   cursor: IdCursor = {},
 ): Promise<Result<ReadonlyArray<ScheduledStatusRow>, RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const rows = await db
-      .prepare(
-        `SELECT ${SELECT} FROM scheduled_statuses
-         WHERE account_id = ? ${where} ${order} LIMIT ?`,
-      )
-      .bind(accountId, ...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const rows = await d1PrepareTyped(
+      db,
+      sql`SELECT ${SELECT} FROM scheduled_statuses
+         WHERE account_id = ${accountId} ${where} ${order} LIMIT ${limit}`,
+    ).all();
     const page = parseRows(ScheduledStatusRowSchema, rows.results).flatMap((row) => {
       const parsed = rowFromRow(row);
       return parsed ? [parsed] : [];
@@ -135,10 +141,10 @@ export const findScheduledStatus = async (
   id: string,
 ): Promise<Result<ScheduledStatusRow | undefined, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(`SELECT ${SELECT} FROM scheduled_statuses WHERE account_id = ? AND id = ? LIMIT 1`)
-      .bind(accountId, id)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      sql`SELECT ${SELECT} FROM scheduled_statuses WHERE account_id = ${accountId} AND id = ${id} LIMIT 1`,
+    ).all();
     const row = parseRows(ScheduledStatusRowSchema, rows.results)[0];
     return row ? rowFromRow(row) : undefined;
   });
@@ -150,12 +156,14 @@ export const updateScheduledStatusAt = async (
   scheduledAt: string,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        "UPDATE scheduled_statuses SET scheduled_at = ?, updated_at = ? WHERE account_id = ? AND id = ? RETURNING id",
-      )
-      .bind(scheduledAt, nowIso(), accountId, id)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .update(t.scheduledStatuses)
+        .set({ scheduledAt: scheduledAt, updatedAt: nowIso() })
+        .where(and(eq(t.scheduledStatuses.accountId, accountId), eq(t.scheduledStatuses.id, id)))
+        .returning({ id: t.scheduledStatuses.id }),
+    ).all();
     return (rows.results?.length ?? 0) > 0;
   });
 
@@ -165,10 +173,13 @@ export const deleteScheduledStatus = async (
   id: string,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare("DELETE FROM scheduled_statuses WHERE account_id = ? AND id = ? RETURNING id")
-      .bind(accountId, id)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .delete(t.scheduledStatuses)
+        .where(and(eq(t.scheduledStatuses.accountId, accountId), eq(t.scheduledStatuses.id, id)))
+        .returning({ id: t.scheduledStatuses.id }),
+    ).all();
     return (rows.results?.length ?? 0) > 0;
   });
 
@@ -179,12 +190,10 @@ export const listDueScheduledStatuses = async (
   limit: number,
 ): Promise<Result<ReadonlyArray<ScheduledStatusRow>, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT ${SELECT} FROM scheduled_statuses WHERE scheduled_at <= ? ORDER BY scheduled_at ASC LIMIT ?`,
-      )
-      .bind(now, limit)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      sql`SELECT ${SELECT} FROM scheduled_statuses WHERE scheduled_at <= ${now} ORDER BY scheduled_at ASC LIMIT ${limit}`,
+    ).all();
     return parseRows(ScheduledStatusRowSchema, rows.results).flatMap((row) => {
       const parsed = rowFromRow(row);
       return parsed ? [parsed] : [];

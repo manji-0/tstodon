@@ -3,6 +3,7 @@ import { createExecutionContext, env, SELF } from "cloudflare:test";
 import { Hono } from "hono";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
+import { queryPlan } from "../test/query-plan";
 import {
   ApActivityDocument,
   ApRepliesDocument,
@@ -13,10 +14,9 @@ import { expectContract } from "../test/api-contract";
 import { authHeaders } from "../test/auth-fixture";
 import { envWith } from "../test/env-fixture";
 import { remoteActor } from "../test/remote-actor-fixture";
-import { listOtherNoteReplies, listSelfNoteRepliesJson } from "./generated/prisma/sql";
+import { listOtherNoteReplies, listSelfNoteRepliesJson } from "./db/queries/statuses";
 import { RemoteAccountId } from "./remote-account-id";
 import { getUsersByUsernameStatusesByIdReplies } from "./routes/activitypub";
-import { d1PrepareTyped } from "./typed-sql";
 
 /**
  * INT-4, the `replies` collection of a local note in Mastodon's shape: the
@@ -389,21 +389,11 @@ describe("the replies collection in secure mode", () => {
 });
 
 describe("the replies queries", () => {
-  const plan = async (typed: { sql: string; values: unknown[] }): Promise<string[]> => {
-    const { results } = await d1PrepareTyped(env.DB, {
-      sql: `EXPLAIN QUERY PLAN ${typed.sql}`,
-      values: typed.values,
-    }).all();
-    return z
-      .array(z.object({ detail: z.string() }))
-      .parse(results)
-      .map((row) => row.detail);
-  };
   const scans = (details: ReadonlyArray<string>) =>
     details.filter((detail) => /^SCAN (p|s|r|a|statuses|remote_statuses|accounts)\b/.test(detail));
 
   it("seeks each note's own replies by parent and id, however many notes", async () => {
-    const details = await plan(listSelfNoteRepliesJson('["1","2"]', "", 5));
+    const details = await queryPlan(listSelfNoteRepliesJson('["1","2"]', "", 5));
     expect(scans(details)).toEqual([]);
     expect(details).toContain(
       "SEARCH r USING INDEX idx_statuses_in_reply_to (in_reply_to_id=? AND id>?)",
@@ -411,7 +401,9 @@ describe("the replies queries", () => {
   });
 
   it("seeks the other accounts' replies in id order after the last one served", async () => {
-    const details = await plan(listOtherNoteReplies("1", "2", "https://example.com/n/1", "3", 60));
+    const details = await queryPlan(
+      listOtherNoteReplies("1", "2", "https://example.com/n/1", "3", 60),
+    );
     expect(scans(details)).toEqual([]);
     expect(details).toContain(
       "SEARCH s USING INDEX idx_statuses_in_reply_to (in_reply_to_id=? AND id>?)",

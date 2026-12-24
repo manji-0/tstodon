@@ -8,21 +8,22 @@ import type { Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
 import { jsonStringArray, runD1, type RepositoryError } from "./d1";
+import { upsertAccountFlags as upsertAccountFlagsSql } from "./db/queries/account-flags";
 import {
   deleteAccountModeration as deleteAccountModerationSql,
   findAccountModeration as findAccountModerationSql,
   listAccountModerations as listAccountModerationsSql,
-  listLocalAccountModerations as listLocalAccountModerationsSql,
-  upsertAccountFlags as upsertAccountFlagsSql,
   upsertAccountModeration as upsertAccountModerationSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/account-moderation";
+import { listLocalAccountModerations as listLocalAccountModerationsSql } from "./db/queries/accounts";
 import { queryTyped, runTypedBatch } from "./typed-sql";
 
 /**
  * `account_moderation.moderation`: a row exists only while the account is
  * silenced or suspended, so public surfaces can exclude it with one clause.
  */
-const StandingColumn = z
+/** The `moderation` column as an account's standing. */
+export const StandingColumn = z
   .union([z.literal("Silenced"), z.literal("Suspended")])
   .nullable()
   .transform((moderation): AccountStandingValue =>

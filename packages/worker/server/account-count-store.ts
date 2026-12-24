@@ -2,7 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { jsonStringArray, type RepositoryError, runD1 } from "./d1";
 import { queryTyped } from "./typed-sql";
-import { accountStatsByIdsJson as accountStatsByIdsJsonSql } from "./generated/prisma/sql";
+import { accountStatsByIdsJson as accountStatsByIdsJsonSql } from "./db/queries/account-stats";
 
 export type AccountCounts = Readonly<{ followers: number; following: number; statuses: number }>;
 

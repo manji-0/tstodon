@@ -1,3 +1,7 @@
+import { eq, type SQL, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { parseRows, type RepositoryError, runD1, toRepositoryError } from "./d1";
 import { type IdCursor, idCursorFragment } from "./id-cursor";
 import { queryTyped } from "./typed-sql";
@@ -9,7 +13,7 @@ import { z } from "zod";
 import { schemaResult } from "@tstodon/core";
 import { ReportForwarding, ReportResolution } from "@tstodon/domain";
 import { RemoteAccountId } from "./remote-account-id";
-import { insertReport as insertReportSql } from "./generated/prisma/sql";
+import { insertReport as insertReportSql } from "./db/queries/reports";
 
 const IdRow = z.object({ id: z.string() });
 const AcctRow = z.object({ acct: z.string() });
@@ -154,7 +158,7 @@ const partyColumns = (
 ): readonly [accountId: string | null, actorUri: string | null] =>
   party.kind === "Local" ? [party.accountId, null] : [null, party.actorUri];
 
-const REPORT_SELECT = `id, account_id, reporter_actor_uri, target_account_id, target_actor_uri,
+const REPORT_SELECT = sql`id, account_id, reporter_actor_uri, target_account_id, target_actor_uri,
        status_ids_json, comment, category, rule_ids_json, assigned_account_id, action_taken_at,
        action_taken_by_account_id, forwarded, reporter_acct, target_acct, created_at, updated_at`;
 
@@ -239,32 +243,35 @@ export const listReports = async (
   filters: AdminReportFilters,
 ): Promise<Result<ReadonlyArray<ReportRow>, RepositoryError>> =>
   runD1(async () => {
-    const conditions = ["1 = 1"];
-    const binds: string[] = [];
+    const conditions: SQL[] = [sql`1 = 1`];
     if (filters.resolution === "Resolved") {
-      conditions.push("action_taken_at IS NOT NULL");
+      conditions.push(sql`action_taken_at IS NOT NULL`);
     }
     if (filters.resolution === "Open") {
-      conditions.push("action_taken_at IS NULL");
+      conditions.push(sql`action_taken_at IS NULL`);
     }
     if (filters.accountId) {
       const reporter = ReportParty.ofAccountId(filters.accountId);
-      conditions.push(reporter.kind === "Local" ? "account_id = ?" : "reporter_actor_uri = ?");
-      binds.push(reporter.kind === "Local" ? reporter.accountId : reporter.actorUri);
+      conditions.push(
+        reporter.kind === "Local"
+          ? sql`account_id = ${reporter.accountId}`
+          : sql`reporter_actor_uri = ${reporter.actorUri}`,
+      );
     }
     if (filters.targetAccountId) {
       const target = ReportParty.ofAccountId(filters.targetAccountId);
-      conditions.push(target.kind === "Local" ? "target_account_id = ?" : "target_actor_uri = ?");
-      binds.push(target.kind === "Local" ? target.accountId : target.actorUri);
+      conditions.push(
+        target.kind === "Local"
+          ? sql`target_account_id = ${target.accountId}`
+          : sql`target_actor_uri = ${target.actorUri}`,
+      );
     }
-    const { where, order, binds: cursorBinds } = idCursorFragment(filters.cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT ${REPORT_SELECT} FROM reports
-         WHERE ${conditions.join(" AND ")} ${where} ${order} LIMIT ?`,
-      )
-      .bind(...binds, ...cursorBinds, filters.limit)
-      .all();
+    const { where, order } = idCursorFragment(filters.cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${REPORT_SELECT} FROM reports
+         WHERE ${sql.join(conditions, sql` AND `)} ${where} ${order} LIMIT ${filters.limit}`,
+    ).all();
     return parseRows(ReportRowSchema, results);
   });
 
@@ -273,10 +280,10 @@ export const findReportById = async (
   id: string,
 ): Promise<Result<ReportRow | undefined, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(`SELECT ${REPORT_SELECT} FROM reports WHERE id = ? LIMIT 1`)
-      .bind(id)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      sql`SELECT ${REPORT_SELECT} FROM reports WHERE id = ${id} LIMIT 1`,
+    ).all();
     return parseRows(ReportRowSchema, rows.results)[0];
   });
 
@@ -287,25 +294,21 @@ export const updateReport = async (
   input: Readonly<{ category?: string; ruleIds?: ReadonlyArray<string> | undefined }>,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const assignments: string[] = [];
-    const binds: Array<string | null> = [];
+    const assignments: SQL[] = [];
     if (input.category !== undefined) {
-      assignments.push("category = ?");
-      binds.push(input.category);
+      assignments.push(sql`category = ${input.category}`);
     }
     if (input.ruleIds !== undefined) {
-      assignments.push("rule_ids_json = ?");
-      binds.push(JSON.stringify(input.ruleIds));
+      assignments.push(sql`rule_ids_json = ${JSON.stringify(input.ruleIds)}`);
     }
     if (assignments.length === 0) {
       return true;
     }
-    assignments.push("updated_at = ?");
-    binds.push(nowIso());
-    const { results } = await db
-      .prepare(`UPDATE reports SET ${assignments.join(", ")} WHERE id = ? RETURNING id`)
-      .bind(...binds, id)
-      .all();
+    assignments.push(sql`updated_at = ${nowIso()}`);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`UPDATE reports SET ${sql.join(assignments, sql`, `)} WHERE id = ${id} RETURNING id`,
+    ).all();
     return (results?.length ?? 0) > 0;
   });
 
@@ -316,12 +319,14 @@ export const setReportAssigned = async (
   accountId: string | null,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        "UPDATE reports SET assigned_account_id = ?, updated_at = ? WHERE id = ? RETURNING id",
-      )
-      .bind(accountId, nowIso(), id)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .update(t.reports)
+        .set({ assignedAccountId: accountId, updatedAt: nowIso() })
+        .where(eq(t.reports.id, id))
+        .returning({ id: t.reports.id }),
+    ).all();
     return (results?.length ?? 0) > 0;
   });
 
@@ -335,12 +340,10 @@ export const listOpenReportIdsForTarget = async (
       target.kind === "Local"
         ? ["target_account_id", target.accountId]
         : ["target_actor_uri", target.actorUri];
-    const { results } = await db
-      .prepare(
-        `SELECT id FROM reports WHERE ${column} = ? AND action_taken_at IS NULL ORDER BY id DESC`,
-      )
-      .bind(value)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id FROM reports WHERE ${sql.raw(column)} = ${value} AND action_taken_at IS NULL ORDER BY id DESC`,
+    ).all();
     return parseRows(IdRow, results).map((row) => row.id);
   });
 
@@ -353,15 +356,13 @@ export const findRemoteActorAcct = async (
   actorUri: string,
 ): Promise<Result<string | undefined, RepositoryError>> =>
   runD1(async () => {
-    const row = await db
-      .prepare(
-        `SELECT target_acct AS acct FROM reports WHERE target_actor_uri = ? AND target_acct IS NOT NULL
+    const row = await d1PrepareTyped(
+      db,
+      sql`SELECT target_acct AS acct FROM ${t.reports} WHERE target_actor_uri = ${actorUri} AND target_acct IS NOT NULL
          UNION ALL
-         SELECT reporter_acct AS acct FROM reports WHERE reporter_actor_uri = ? AND reporter_acct IS NOT NULL
+         SELECT reporter_acct AS acct FROM ${t.reports} WHERE reporter_actor_uri = ${actorUri} AND reporter_acct IS NOT NULL
          LIMIT 1`,
-      )
-      .bind(actorUri, actorUri)
-      .first();
+    ).first();
     return parseRows(AcctRow, [row])[0]?.acct;
   });
 
@@ -374,12 +375,13 @@ export const setReportResolution = async (
   runD1(async () => {
     const [at, byAccountId] =
       resolution.kind === "Resolved" ? [resolution.at, resolution.byAccountId] : [null, null];
-    const { results } = await db
-      .prepare(
-        `UPDATE reports SET action_taken_at = ?, action_taken_by_account_id = ?, updated_at = ?
-         WHERE id = ? RETURNING id`,
-      )
-      .bind(at, byAccountId, at ?? nowIso(), id)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .update(t.reports)
+        .set({ actionTakenAt: at, actionTakenByAccountId: byAccountId, updatedAt: at ?? nowIso() })
+        .where(eq(t.reports.id, id))
+        .returning({ id: t.reports.id }),
+    ).all();
     return (results?.length ?? 0) > 0;
   });

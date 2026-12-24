@@ -1,3 +1,7 @@
+import { and, eq, sql } from "drizzle-orm";
+import { literal, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { InstanceIdentity, type LocalAccount, type OutboxJob, RemoteActor } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -73,28 +77,40 @@ const listAuthorizableRequesters = async (
   limit: number,
 ): Promise<Result<Readonly<{ local: string[]; remote: string[] }>, RepositoryError>> => {
   const listed = await runD1Batch(db, [
-    db
-      .prepare(
-        `SELECT follower_account_id AS requester FROM follows
-           WHERE target_account_id = ? AND kind = 'Pending'
-             AND follower_account_id NOT IN (
-               SELECT account_id FROM account_moderation WHERE moderation IN ('Silenced', 'Suspended'))
-           LIMIT ?`,
-      )
-      .bind(accountId, limit),
-    db
-      .prepare(
-        `SELECT f.remote_actor_uri AS requester
-           FROM remote_follows f JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
-           WHERE f.target_account_id = ? AND f.remote_request_kind = 'Queued'
-             AND f.remote_actor_uri NOT IN (
-               SELECT actor_uri FROM remote_actor_moderation WHERE moderation IN ('Silenced', 'Suspended'))
-             AND NOT EXISTS (
+    d1PrepareTyped(
+      db,
+      qb
+        .select({ requester: sql`${t.follows.followerAccountId}`.as("requester") })
+        .from(t.follows)
+        .where(
+          and(
+            eq(t.follows.targetAccountId, accountId),
+            eq(t.follows.kind, literal("Pending")),
+            sql`${t.follows.followerAccountId} NOT IN (
+               SELECT account_id FROM account_moderation WHERE moderation IN ('Silenced', 'Suspended'))`,
+          ),
+        )
+        .limit(limit),
+    ),
+    d1PrepareTyped(
+      db,
+      qb
+        .select({ requester: sql`${t.remoteFollows.remoteActorUri}`.as("requester") })
+        .from(t.remoteFollows)
+        .innerJoin(t.remoteActors, eq(t.remoteActors.actorUri, t.remoteFollows.remoteActorUri))
+        .where(
+          and(
+            eq(t.remoteFollows.targetAccountId, accountId),
+            eq(t.remoteFollows.remoteRequestKind, literal("Queued")),
+            sql`${t.remoteFollows.remoteActorUri} NOT IN (
+               SELECT actor_uri FROM remote_actor_moderation WHERE moderation IN ('Silenced', 'Suspended'))`,
+            sql`NOT EXISTS (
                SELECT 1 FROM remote_actor_rules x
-               WHERE x.actor_uri = f.remote_actor_uri AND x.severity IN ('silence', 'suspend'))
-           LIMIT ?`,
-      )
-      .bind(accountId, limit),
+               WHERE x.actor_uri = ${t.remoteFollows.remoteActorUri} AND x.severity IN ('silence', 'suspend'))`,
+          ),
+        )
+        .limit(limit),
+    ),
   ]);
   return listed.map(([local, remote]) => ({
     local: parseRows(RequesterRow, local?.results).map((row) => row.requester),

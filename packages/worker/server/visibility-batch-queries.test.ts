@@ -1,5 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { z } from "zod";
 import { schemaResult } from "@tstodon/core";
 import type { ThreadStatus } from "@tstodon/domain";
@@ -171,7 +172,7 @@ describe("a block, mute or domain block lookup that fails", () => {
       get: (target, key) => {
         if (key === "prepare") {
           return (sql: string) => {
-            if (sql.includes(failingSql)) {
+            if (plainSql(sql).includes(failingSql)) {
               throw new Error("D1 unavailable");
             }
             return target.prepare(sql);

@@ -1,3 +1,7 @@
+import { and, asc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { InstanceIdentity, type ImportTypeValue, StatusId } from "@tstodon/domain";
 import { z } from "zod";
 import { type Result } from "neverthrow";
@@ -118,24 +122,22 @@ const followingPage = (
   limit: number,
 ): Promise<Result<EntryPage, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT cursor, username, domain, account_id, actor_uri, reblogs, notify, languages_json FROM (
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT cursor, username, domain, account_id, actor_uri, reblogs, notify, languages_json FROM (
            SELECT f.id AS cursor, a.username AS username, NULL AS domain,
                   f.target_account_id AS account_id,
-                  ? || a.username AS actor_uri,
+                  ${`${InstanceIdentity.actorUrl(identity, "")}`} || a.username AS actor_uri,
                   f.reblogs, f.notify, f.languages_json
-           FROM follows f JOIN accounts a ON a.id = f.target_account_id
-           WHERE f.follower_account_id = ? AND f.kind = 'Accepted'
+           FROM ${t.follows} f JOIN ${t.accounts} a ON a.id = f.target_account_id
+           WHERE f.follower_account_id = ${accountId} AND f.kind = 'Accepted'
            UNION ALL
            SELECT o.id, r.username, r.domain, NULL, o.actor_uri,
                   o.reblogs, o.notify, o.languages_json
-           FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
-           WHERE o.account_id = ? AND o.state = 'Accepted'
-         ) WHERE cursor > ? ORDER BY cursor LIMIT ?`,
-      )
-      .bind(`${InstanceIdentity.actorUrl(identity, "")}`, accountId, accountId, after, limit)
-      .all();
+           FROM ${t.outboundFollows} o JOIN ${t.remoteActors} r ON r.actor_uri = o.actor_uri
+           WHERE o.account_id = ${accountId} AND o.state = 'Accepted'
+         ) WHERE cursor > ${after} ORDER BY cursor LIMIT ${limit}`,
+    ).all();
     const rows = parseRows(FollowingRow, results);
     const entries = rows.flatMap((row): Entry[] => {
       const who = person(identity, row);
@@ -172,19 +174,25 @@ const blocksPage = (
   limit: number,
 ): Promise<Result<EntryPage, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT b.target_actor_uri AS cursor, b.target_actor_uri AS actor_uri,
-                b.target_account_id AS account_id,
-                COALESCE(a.username, r.username) AS username, r.domain AS domain
-         FROM blocks b
-         LEFT JOIN accounts a ON a.id = b.target_account_id
-         LEFT JOIN remote_actors r ON r.actor_uri = b.target_actor_uri
-         WHERE b.blocker_account_id = ? AND b.target_actor_uri > ?
-         ORDER BY b.target_actor_uri LIMIT ?`,
-      )
-      .bind(accountId, after, limit)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          cursor: sql`${t.blocks.targetActorUri}`.as("cursor"),
+          actor_uri: sql`${t.blocks.targetActorUri}`.as("actor_uri"),
+          account_id: sql`${t.blocks.targetAccountId}`.as("account_id"),
+          username: sql`COALESCE(${t.accounts.username}, ${t.remoteActors.username})`.as(
+            "username",
+          ),
+          domain: t.remoteActors.domain,
+        })
+        .from(t.blocks)
+        .leftJoin(t.accounts, eq(t.accounts.id, t.blocks.targetAccountId))
+        .leftJoin(t.remoteActors, eq(t.remoteActors.actorUri, t.blocks.targetActorUri))
+        .where(and(eq(t.blocks.blockerAccountId, accountId), gt(t.blocks.targetActorUri, after)))
+        .orderBy(asc(t.blocks.targetActorUri))
+        .limit(limit),
+    ).all();
     const rows = parseRows(BlockRow, results);
     const entries = rows.flatMap((row): Entry[] => {
       const who = person(identity, row);
@@ -217,20 +225,32 @@ const mutesPage = (
   limit: number,
 ): Promise<Result<EntryPage, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT m.target_actor_uri AS cursor, m.target_actor_uri AS actor_uri,
-                m.target_account_id AS account_id, m.notifications AS notifications,
-                COALESCE(a.username, r.username) AS username, r.domain AS domain
-         FROM mutes m
-         LEFT JOIN accounts a ON a.id = m.target_account_id
-         LEFT JOIN remote_actors r ON r.actor_uri = m.target_actor_uri
-         WHERE m.account_id = ? AND m.target_actor_uri > ?
-           AND (m.expires_at IS NULL OR m.expires_at > ?)
-         ORDER BY m.target_actor_uri LIMIT ?`,
-      )
-      .bind(accountId, after, nowIso(), limit)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          cursor: sql`${t.mutes.targetActorUri}`.as("cursor"),
+          actor_uri: sql`${t.mutes.targetActorUri}`.as("actor_uri"),
+          account_id: sql`${t.mutes.targetAccountId}`.as("account_id"),
+          notifications: t.mutes.notifications,
+          username: sql`COALESCE(${t.accounts.username}, ${t.remoteActors.username})`.as(
+            "username",
+          ),
+          domain: t.remoteActors.domain,
+        })
+        .from(t.mutes)
+        .leftJoin(t.accounts, eq(t.accounts.id, t.mutes.targetAccountId))
+        .leftJoin(t.remoteActors, eq(t.remoteActors.actorUri, t.mutes.targetActorUri))
+        .where(
+          and(
+            eq(t.mutes.accountId, accountId),
+            gt(t.mutes.targetActorUri, after),
+            or(isNull(t.mutes.expiresAt), gt(t.mutes.expiresAt, nowIso())),
+          ),
+        )
+        .orderBy(asc(t.mutes.targetActorUri))
+        .limit(limit),
+    ).all();
     const rows = parseRows(MuteRow, results);
     const entries = rows.flatMap((row): Entry[] => {
       const who = person(identity, row);
@@ -261,13 +281,20 @@ const domainBlocksPage = (
   limit: number,
 ): Promise<Result<EntryPage, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT domain FROM account_domain_blocks
-         WHERE account_id = ? AND domain > ? ORDER BY domain LIMIT ?`,
-      )
-      .bind(accountId, after, limit)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ domain: t.accountDomainBlocks.domain })
+        .from(t.accountDomainBlocks)
+        .where(
+          and(
+            eq(t.accountDomainBlocks.accountId, accountId),
+            gt(t.accountDomainBlocks.domain, after),
+          ),
+        )
+        .orderBy(asc(t.accountDomainBlocks.domain))
+        .limit(limit),
+    ).all();
     const rows = parseRows(z.object({ domain: z.string() }), results);
     return page(
       rows.map((row): Entry => ({
@@ -297,28 +324,26 @@ const listsPage = (
   limit: number,
 ): Promise<Result<EntryPage, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT cursor, list_id, title, username, domain, account_id, actor_uri FROM (
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT cursor, list_id, title, username, domain, account_id, actor_uri FROM (
            SELECT l.id || '/L/' || m.member_account_id AS cursor, l.id AS list_id, l.title AS title,
                   a.username AS username, NULL AS domain, a.id AS account_id,
-                  ? || a.username AS actor_uri
-           FROM account_lists l
-           JOIN account_list_members m ON m.list_id = l.id
-           JOIN accounts a ON a.id = m.member_account_id
-           WHERE l.account_id = ?
+                  ${InstanceIdentity.actorUrl(identity, "")} || a.username AS actor_uri
+           FROM ${t.accountLists} l
+           JOIN ${t.accountListMembers} m ON m.list_id = l.id
+           JOIN ${t.accounts} a ON a.id = m.member_account_id
+           WHERE l.account_id = ${accountId}
            UNION ALL
            SELECT l.id || '/R/' || f.actor_uri, l.id, l.title,
                   r.username, r.domain, NULL, f.actor_uri
-           FROM account_lists l
-           JOIN account_list_remote_members m ON m.list_id = l.id
-           JOIN outbound_follows f ON f.id = m.outbound_follow_id
-           JOIN remote_actors r ON r.actor_uri = f.actor_uri
-           WHERE l.account_id = ?
-         ) WHERE cursor > ? ORDER BY cursor LIMIT ?`,
-      )
-      .bind(InstanceIdentity.actorUrl(identity, ""), accountId, accountId, after, limit)
-      .all();
+           FROM ${t.accountLists} l
+           JOIN ${t.accountListRemoteMembers} m ON m.list_id = l.id
+           JOIN ${t.outboundFollows} f ON f.id = m.outbound_follow_id
+           JOIN ${t.remoteActors} r ON r.actor_uri = f.actor_uri
+           WHERE l.account_id = ${accountId}
+         ) WHERE cursor > ${after} ORDER BY cursor LIMIT ${limit}`,
+    ).all();
     const rows = parseRows(ListMemberRow, results);
     const entries = rows.flatMap((row): Entry[] => {
       const who = person(identity, row);
@@ -357,17 +382,20 @@ const bookmarksPage = (
   limit: number,
 ): Promise<Result<EntryPage, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT b.local_status_id AS status_id, a.username AS username
-         FROM bookmarks b
-         JOIN statuses s ON s.id = b.local_status_id
-         JOIN accounts a ON a.id = s.account_id
-         WHERE b.account_id = ? AND b.local_status_id > ?
-         ORDER BY b.local_status_id LIMIT ?`,
-      )
-      .bind(accountId, after, limit)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          status_id: sql`${t.bookmarks.localStatusId}`.as("status_id"),
+          username: t.accounts.username,
+        })
+        .from(t.bookmarks)
+        .innerJoin(t.statuses, eq(t.statuses.id, t.bookmarks.localStatusId))
+        .innerJoin(t.accounts, eq(t.accounts.id, t.statuses.accountId))
+        .where(and(eq(t.bookmarks.accountId, accountId), gt(t.bookmarks.localStatusId, after)))
+        .orderBy(asc(t.bookmarks.localStatusId))
+        .limit(limit),
+    ).all();
     const rows = parseRows(z.object({ status_id: StatusId.schema, username: z.string() }), results);
     return page(
       rows.map((row): Entry => ({

@@ -4,7 +4,7 @@ import { err, type Result } from "neverthrow";
 import { accountDocumentsByIds } from "./account-documents";
 import type { RepositoryError } from "./d1";
 import type { ConversationSummary } from "./conversation-store";
-import { statusDocumentsByIds } from "./status-documents";
+import { threadDocuments } from "./status-documents";
 
 /**
  * Mastodon Conversation entities for `viewerId`, in the order of
@@ -24,10 +24,10 @@ export const conversationDocuments = async (
       viewerId,
       conversations.flatMap((conversation) => conversation.accountIds),
     ),
-    statusDocumentsByIds(
+    threadDocuments(
       env,
       identity,
-      conversations.map((conversation) => conversation.lastStatus.status.id),
+      conversations.map((conversation) => conversation.lastStatus),
       viewerId,
     ),
   ]);

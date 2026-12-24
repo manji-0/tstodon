@@ -1,3 +1,6 @@
+import { sql } from "drizzle-orm";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { RemoteActor, type RemoteEmoji, type RemoteStatusValue } from "@tstodon/domain";
 import { mediaRejectedDomains } from "./admin-domain-block-store";
 import { runD1 } from "./d1";
@@ -36,19 +39,17 @@ const recordRemoteEmojiImages = async (
     return;
   }
   const recorded = await runD1(async () => {
-    await db
-      .prepare(
-        `INSERT INTO remote_custom_emojis (domain, shortcode, image_url, updated_at)
+    await d1PrepareTyped(
+      db,
+      sql`INSERT INTO ${t.remoteCustomEmojis} (domain, shortcode, image_url, updated_at)
          SELECT a.domain, json_extract(e.value, '$.shortcode'), json_extract(e.value, '$.url'),
-           coalesce(json_extract(e.value, '$.updated'), ?3)
-         FROM remote_actors a, json_each(?2) e WHERE a.actor_uri = ?1
+           coalesce(json_extract(e.value, '$.updated'), ${dated})
+         FROM ${t.remoteActors} a, json_each(${JSON.stringify(declared)}) e WHERE a.actor_uri = ${actor.actorUri}
          ON CONFLICT (domain, shortcode) DO UPDATE SET
            image_url = excluded.image_url,
            updated_at = excluded.updated_at
          WHERE excluded.image_url IS NOT image_url AND excluded.updated_at >= updated_at`,
-      )
-      .bind(actor.actorUri, JSON.stringify(declared), dated)
-      .run();
+    ).run();
   });
   if (recorded.isErr()) {
     console.error(

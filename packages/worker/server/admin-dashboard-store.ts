@@ -1,6 +1,8 @@
+import { sql } from "drizzle-orm";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 import { parseRow, type RepositoryError, runD1 } from "./d1";
+import { d1PrepareTyped } from "./typed-sql";
 
 /** The week the dashboard looks back over. */
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -32,20 +34,19 @@ export const adminDashboard = async (
 ): Promise<Result<AdminDashboard, RepositoryError>> =>
   runD1(async () => {
     const since = new Date(now.getTime() - WEEK_MS);
-    const row = await db
-      .prepare(
-        `SELECT
+    const sinceIso = since.toISOString();
+    const row = await d1PrepareTyped(
+      db,
+      sql`SELECT
            (SELECT COUNT(*) FROM reports WHERE action_taken_at IS NULL) AS open_reports,
            (SELECT COUNT(*) FROM account_flags WHERE pending <> 0) AS pending_approvals,
-           (SELECT COUNT(*) FROM accounts WHERE datetime(created_at) >= datetime(?1)) AS sign_ups,
+           (SELECT COUNT(*) FROM accounts WHERE datetime(created_at) >= datetime(${sinceIso})) AS sign_ups,
            (SELECT COUNT(*) FROM accounts a WHERE
-              a.auth_user_id IN (SELECT "userId" FROM "session" WHERE "updatedAt" >= ?2)
-              OR a.id IN (SELECT account_id FROM oauth_access_tokens WHERE datetime(created_at) >= datetime(?1))
-              OR a.id IN (SELECT account_id FROM statuses WHERE datetime(created_at) >= datetime(?1))
+              a.auth_user_id IN (SELECT "userId" FROM "session" WHERE "updatedAt" >= ${since.getTime()})
+              OR a.id IN (SELECT account_id FROM oauth_access_tokens WHERE datetime(created_at) >= datetime(${sinceIso}))
+              OR a.id IN (SELECT account_id FROM statuses WHERE datetime(created_at) >= datetime(${sinceIso}))
            ) AS active_users`,
-      )
-      .bind(since.toISOString(), since.getTime())
-      .first();
+    ).first();
     const counts = parseRow(DashboardRowSchema, row);
     if (counts.isErr()) {
       throw new Error(counts.error.message);

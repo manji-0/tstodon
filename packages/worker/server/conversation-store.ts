@@ -13,7 +13,7 @@ import { queryTyped, runTyped } from "./typed-sql";
 import {
   listConversationHides as listConversationHidesSql,
   upsertConversationHide as upsertConversationHideSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/conversation-hides";
 import { parseLocalStatusId } from "./activitypub";
 import {
   listShownRemoteStatusMentions,

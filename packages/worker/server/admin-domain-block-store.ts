@@ -1,3 +1,7 @@
+import { desc, sql } from "drizzle-orm";
+import { inJsonList, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { ApiAdminDomainBlockJSON, ApiDomainBlockJSON } from "@tstodon/api";
 import { CoveredHosts, Hostname } from "@tstodon/domain";
 import { schemaResult } from "@tstodon/core";
@@ -11,11 +15,11 @@ import {
   findDomainBlockByDomain as findDomainBlockByDomainSql,
   findDomainBlockById as findDomainBlockByIdSql,
   insertDomainBlock as insertDomainBlockSql,
-  clearRemoteMediaForDomain as clearRemoteMediaForDomainSql,
   listDomainBlockRules as listDomainBlockRulesSql,
   listPublicDomainBlocks as listPublicDomainBlocksSql,
   updateDomainBlock as updateDomainBlockSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/domain-blocks";
+import { clearRemoteMediaForDomain as clearRemoteMediaForDomainSql } from "./db/queries/remote-statuses";
 import { newEntityId } from "./ids";
 import { hostKeyRange } from "./host-key";
 import { idCursorFragment, type IdCursor } from "./id-cursor";
@@ -64,14 +68,12 @@ export const listDomainBlocks = async (
   cursor: IdCursor = { maxId: maxId ?? undefined },
 ): Promise<Result<DomainBlockRow[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT id, domain, severity, reject_media, reject_reports, obfuscate, private_comment, public_comment, created_at
-         FROM domain_blocks WHERE 1 = 1 ${where} ${order} LIMIT ?`,
-      )
-      .bind(...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, domain, severity, reject_media, reject_reports, obfuscate, private_comment, public_comment, created_at
+         FROM domain_blocks WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return okValues((results ?? []).map((raw) => parseRow(raw)));
   });
 
@@ -102,14 +104,25 @@ export const findDomainBlockRule = async (
   host: Hostname,
 ): Promise<Result<DomainBlockRow | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT id, domain, severity, reject_media, reject_reports, obfuscate, private_comment, public_comment, created_at
-         FROM domain_blocks WHERE domain IN (SELECT value FROM json_each(?))
-         ORDER BY length(domain) DESC LIMIT 1`,
-      )
-      .bind(JSON.stringify(Hostname.variants(host)))
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          id: t.domainBlocks.id,
+          domain: t.domainBlocks.domain,
+          severity: t.domainBlocks.severity,
+          reject_media: t.domainBlocks.rejectMedia,
+          reject_reports: t.domainBlocks.rejectReports,
+          obfuscate: t.domainBlocks.obfuscate,
+          private_comment: t.domainBlocks.privateComment,
+          public_comment: t.domainBlocks.publicComment,
+          created_at: t.domainBlocks.createdAt,
+        })
+        .from(t.domainBlocks)
+        .where(inJsonList(t.domainBlocks.domain, JSON.stringify(Hostname.variants(host))))
+        .orderBy(desc(sql`length(${t.domainBlocks.domain})`))
+        .limit(1),
+    ).all();
     return parseRows(DomainBlockRowSchema, results)[0];
   });
 

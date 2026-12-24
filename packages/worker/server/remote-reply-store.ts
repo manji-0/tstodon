@@ -6,7 +6,7 @@ import {
   findRemoteStatusReplyTargetByObjectUri as findRemoteStatusReplyTargetByObjectUriSql,
   findRemoteStatusReplyTargets as findRemoteStatusReplyTargetsSql,
   findRemoteStatusReplyTargetsByObjectUris as findRemoteStatusReplyTargetsByObjectUrisSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-statuses";
 import { queryTyped } from "./typed-sql";
 
 /** What a conversation needs to walk up a remote reply chain. */

@@ -1,14 +1,9 @@
+import { type SQL, sql } from "drizzle-orm";
 import { StatusTarget, type StatusTargetValue } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
-import {
-  jsonStringArray,
-  parseRows,
-  type RepositoryError,
-  runD1,
-  runD1Batch,
-  sqlInJsonEach,
-} from "./d1";
+import { jsonStringArray, parseRows, type RepositoryError, runD1, runD1Batch } from "./d1";
+import { jsonValues } from "./db/builder";
 import { newEntityId } from "./ids";
 import { nowIso } from "./clock";
 import { type IdCursor, idCursorFragment, newestFirst } from "./id-cursor";
@@ -16,12 +11,14 @@ import { statusTargetColumns } from "./status-store";
 import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import {
   deleteBookmark as deleteBookmarkSql,
-  deleteFavourite as deleteFavouriteSql,
   insertBookmarkOrIgnore as insertBookmarkOrIgnoreSql,
+} from "./db/queries/bookmarks";
+import {
+  deleteFavourite as deleteFavouriteSql,
   insertFavouriteOrIgnore as insertFavouriteOrIgnoreSql,
-  listLocalBoosterFollowerInboxes as listLocalBoosterFollowerInboxesSql,
-  statusStatsByIdsJson as statusStatsByIdsJsonSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/favourites";
+import { statusStatsByIdsJson as statusStatsByIdsJsonSql } from "./db/queries/status-stats";
+import { listLocalBoosterFollowerInboxes as listLocalBoosterFollowerInboxesSql } from "./db/queries/statuses";
 
 const IdRow = z.object({ id: z.string() });
 const AccountIdRow = z.object({ account_id: z.string() });
@@ -107,13 +104,10 @@ export const pageEngagedTargetsSql = (
   accountId: string,
   limit: number,
   cursor: IdCursor,
-): Readonly<{ sql: string; binds: ReadonlyArray<string | number> }> => {
-  const { where, order, binds } = idCursorFragment(cursor);
-  return {
-    sql: `SELECT id, local_status_id, remote_status_id FROM ${table}
-      WHERE account_id = ? ${where} ${order} LIMIT ?`,
-    binds: [accountId, ...binds, limit],
-  };
+): SQL => {
+  const { where, order } = idCursorFragment(cursor);
+  return sql`SELECT id, local_status_id, remote_status_id FROM ${sql.raw(table)}
+      WHERE account_id = ${accountId} ${where} ${order} LIMIT ${limit}`;
 };
 
 const listEngagedTargets = async (
@@ -124,11 +118,10 @@ const listEngagedTargets = async (
   cursor: IdCursor,
 ): Promise<Result<ReadonlyArray<EngagedTarget>, RepositoryError>> =>
   runD1(async () => {
-    const page = pageEngagedTargetsSql(table, accountId, limit, cursor);
-    const { results } = await db
-      .prepare(page.sql)
-      .bind(...page.binds)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      pageEngagedTargetsSql(table, accountId, limit, cursor),
+    ).all();
     return newestFirst(
       cursor,
       parseRows(EngagedRowSchema, results).flatMap((row) => {
@@ -204,32 +197,29 @@ export const statusInteractionCountsByIds = async (
   }
 
   const idsJson = jsonStringArray(unique);
-  const inList = sqlInJsonEach();
   const statements: D1PreparedStatement[] = [d1PrepareTyped(db, statusStatsByIdsJsonSql(idsJson))];
   if (viewerId) {
     // One equality branch per target column, so each reads the viewer's
     // (account, status) index entries instead of every row the viewer has.
     const viewerTargets = (table: "favourites" | "bookmarks") =>
-      db
-        .prepare(
-          `SELECT local_status_id AS status_id FROM ${table}
-           WHERE account_id = ? AND local_status_id ${inList}
+      d1PrepareTyped(
+        db,
+        sql`SELECT local_status_id AS status_id FROM ${sql.raw(table)}
+           WHERE account_id = ${viewerId} AND local_status_id IN ${jsonValues(idsJson)}
            UNION ALL
-           SELECT remote_status_id AS status_id FROM ${table}
-           WHERE account_id = ? AND remote_status_id ${inList}`,
-        )
-        .bind(viewerId, idsJson, viewerId, idsJson);
+           SELECT remote_status_id AS status_id FROM ${sql.raw(table)}
+           WHERE account_id = ${viewerId} AND remote_status_id IN ${jsonValues(idsJson)}`,
+      );
     statements.push(
       viewerTargets("favourites"),
-      db
-        .prepare(
-          `SELECT reblog_of_id AS status_id FROM statuses
-           WHERE kind = 'LocalReblog' AND account_id = ? AND reblog_of_id ${inList}
+      d1PrepareTyped(
+        db,
+        sql`SELECT reblog_of_id AS status_id FROM statuses
+           WHERE kind = 'LocalReblog' AND account_id = ${viewerId} AND reblog_of_id IN ${jsonValues(idsJson)}
            UNION ALL
            SELECT reblog_of_remote_id AS status_id FROM statuses
-           WHERE kind = 'LocalReblog' AND account_id = ? AND reblog_of_remote_id ${inList}`,
-        )
-        .bind(viewerId, idsJson, viewerId, idsJson),
+           WHERE kind = 'LocalReblog' AND account_id = ${viewerId} AND reblog_of_remote_id IN ${jsonValues(idsJson)}`,
+      ),
       viewerTargets("bookmarks"),
     );
   }
@@ -315,21 +305,18 @@ export const listStatusFavouritedBy = async (
   cursor: IdCursor = {},
 ): Promise<Result<ReadonlyArray<StatusBooster>, RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const local = await db
-      .prepare(
-        `SELECT id, account_id AS actor, created_at FROM favourites
-         WHERE (local_status_id = ? OR remote_status_id = ?) ${where} ${order} LIMIT ?`,
-      )
-      .bind(...statusTargetColumns(target), ...binds, limit)
-      .all();
-    const remote = await db
-      .prepare(
-        `SELECT id, remote_actor_uri AS actor, created_at FROM remote_favourites
-         WHERE status_id = ? ${where} ${order} LIMIT ?`,
-      )
-      .bind(target.statusId, ...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const [localId, remoteId] = statusTargetColumns(target);
+    const local = await d1PrepareTyped(
+      db,
+      sql`SELECT id, account_id AS actor, created_at FROM favourites
+         WHERE (local_status_id = ${localId} OR remote_status_id = ${remoteId}) ${where} ${order} LIMIT ${limit}`,
+    ).all();
+    const remote = await d1PrepareTyped(
+      db,
+      sql`SELECT id, remote_actor_uri AS actor, created_at FROM remote_favourites
+         WHERE status_id = ${target.statusId} ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return mergeStatusBoosters(
       parseRows(BoosterRow, local.results),
       parseRows(BoosterRow, remote.results),
@@ -345,22 +332,19 @@ export const listStatusRebloggedBy = async (
   cursor: IdCursor = {},
 ): Promise<Result<ReadonlyArray<StatusBooster>, RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const local = await db
-      .prepare(
-        `SELECT id, account_id AS actor, created_at FROM statuses
-         WHERE kind = 'LocalReblog' AND (reblog_of_id = ? OR reblog_of_remote_id = ?)
-         ${where} ${order} LIMIT ?`,
-      )
-      .bind(...statusTargetColumns(target), ...binds, limit)
-      .all();
-    const remote = await db
-      .prepare(
-        `SELECT id, remote_actor_uri AS actor, created_at FROM remote_announces
-         WHERE status_id = ? ${where} ${order} LIMIT ?`,
-      )
-      .bind(target.statusId, ...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const [localId, remoteId] = statusTargetColumns(target);
+    const local = await d1PrepareTyped(
+      db,
+      sql`SELECT id, account_id AS actor, created_at FROM statuses
+         WHERE kind = 'LocalReblog' AND (reblog_of_id = ${localId} OR reblog_of_remote_id = ${remoteId})
+         ${where} ${order} LIMIT ${limit}`,
+    ).all();
+    const remote = await d1PrepareTyped(
+      db,
+      sql`SELECT id, remote_actor_uri AS actor, created_at FROM remote_announces
+         WHERE status_id = ${target.statusId} ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return mergeStatusBoosters(
       parseRows(BoosterRow, local.results),
       parseRows(BoosterRow, remote.results),
@@ -399,22 +383,21 @@ export const listLocalSharerAccountIds = async (
   limit: number,
 ): Promise<Result<ReadonlyArray<string>, RepositoryError>> =>
   runD1(async () => {
+    const [localId, remoteId] = statusTargetColumns(target);
     const [boosters, quoters] = await db.batch([
-      db
-        .prepare(
-          `SELECT account_id FROM statuses
-           WHERE kind = 'LocalReblog' AND (reblog_of_id = ? OR reblog_of_remote_id = ?)
-           GROUP BY account_id ORDER BY MIN(id) LIMIT ?`,
-        )
-        .bind(...statusTargetColumns(target), limit),
-      db
-        .prepare(
-          `SELECT s.account_id FROM status_quotes q
+      d1PrepareTyped(
+        db,
+        sql`SELECT account_id FROM statuses
+           WHERE kind = 'LocalReblog' AND (reblog_of_id = ${localId} OR reblog_of_remote_id = ${remoteId})
+           GROUP BY account_id ORDER BY MIN(id) LIMIT ${limit}`,
+      ),
+      d1PrepareTyped(
+        db,
+        sql`SELECT s.account_id FROM status_quotes q
            JOIN statuses s ON s.id = q.status_id
-           WHERE q.quoted_status_id = ? OR q.quoted_remote_status_id = ?
-           GROUP BY s.account_id ORDER BY MIN(s.id) LIMIT ?`,
-        )
-        .bind(...statusTargetColumns(target), limit),
+           WHERE q.quoted_status_id = ${localId} OR q.quoted_remote_status_id = ${remoteId}
+           GROUP BY s.account_id ORDER BY MIN(s.id) LIMIT ${limit}`,
+      ),
     ]);
     const ids = [...(boosters?.results ?? []), ...(quoters?.results ?? [])];
     return [...new Set(parseRows(AccountIdRow, ids).map((row) => row.account_id))].slice(0, limit);
@@ -431,14 +414,13 @@ export const listLocalBoosterAccountIdsPage = async (
   limit: number,
 ): Promise<Result<ReadonlyArray<string>, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT DISTINCT account_id FROM statuses
-         WHERE kind = 'LocalReblog' AND (reblog_of_id = ? OR reblog_of_remote_id = ?)
-           AND account_id > ?
-         ORDER BY account_id LIMIT ?`,
-      )
-      .bind(...statusTargetColumns(target), afterAccountId, limit)
-      .all();
+    const [localId, remoteId] = statusTargetColumns(target);
+    const rows = await d1PrepareTyped(
+      db,
+      sql`SELECT DISTINCT account_id FROM statuses
+         WHERE kind = 'LocalReblog' AND (reblog_of_id = ${localId} OR reblog_of_remote_id = ${remoteId})
+           AND account_id > ${afterAccountId}
+         ORDER BY account_id LIMIT ${limit}`,
+    ).all();
     return parseRows(AccountIdRow, rows.results).map((row) => row.account_id);
   });

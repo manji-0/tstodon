@@ -6,10 +6,10 @@ import { type RepositoryError, runD1 } from "./d1";
 import { newEntityId } from "./ids";
 import { queryTyped, runTyped } from "./typed-sql";
 import {
-  findStatusUpdatedAt as findStatusUpdatedAtSql,
   insertStatusEdit as insertStatusEditSql,
   listStatusEditSnapshots as listStatusEditSnapshotsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/status-edits";
+import { findStatusUpdatedAt as findStatusUpdatedAtSql } from "./db/queries/statuses";
 import { parseJsonColumn } from "./json-column";
 
 /**

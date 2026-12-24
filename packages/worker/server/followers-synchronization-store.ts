@@ -5,11 +5,11 @@ import { z } from "zod";
 import { type RepositoryError, runD1 } from "./d1";
 import { queryTyped, runTyped } from "./typed-sql";
 import {
-  listLocalFollowsOfActor as listLocalFollowsOfActorSql,
-  listRemoteFollowerUrisByPrefix as listRemoteFollowerUrisByPrefixSql,
   lockFollowersSynchronization as lockFollowersSynchronizationSql,
   unlockFollowersSynchronization as unlockFollowersSynchronizationSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/followers-synchronization-locks";
+import { listLocalFollowsOfActor as listLocalFollowsOfActorSql } from "./db/queries/outbound-follows";
+import { listRemoteFollowerUrisByPrefix as listRemoteFollowerUrisByPrefixSql } from "./db/queries/remote-follows";
 
 const FollowerUriRow = z.object({ remote_actor_uri: z.string() });
 

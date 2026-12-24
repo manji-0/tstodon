@@ -11,7 +11,7 @@ import {
   findInboxActivityState as findInboxActivityStateSql,
   releaseInboxActivity as releaseInboxActivitySql,
   releaseStaleInboxClaims as releaseStaleInboxClaimsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/inbox-activities";
 
 const StateRow = z.object({ state: z.literal(["Processing", "Processed"]) });
 

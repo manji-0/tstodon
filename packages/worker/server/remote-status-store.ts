@@ -1,3 +1,6 @@
+import { and, eq, sql } from "drizzle-orm";
+import { inJsonList, literal, qb } from "./db/builder";
+import * as t from "./db/schema";
 import {
   IsoInstant,
   type RemoteAttachment,
@@ -9,6 +12,7 @@ import {
   StatusId,
   Visibility,
 } from "@tstodon/domain";
+import type { Statement } from "./db/builder";
 import { schemaResult, warmSchemas } from "@tstodon/core";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -23,13 +27,19 @@ import {
   type RepositoryError,
   runD1,
   runD1Batch,
-  sqlInJsonEach,
   type StoredRowInvalid,
 } from "./d1";
 import { remoteSearchDocumentStatements } from "./status-search-documents";
 import { removedBoostsFromRows } from "./removed-boost";
 import { parseJsonColumn, parseJsonText } from "./json-column";
 import { htmlHashtags, recordTagNames, searchableTagNames } from "./hashtags";
+import { refuseReplacedRemoteStatus as refuseReplacedRemoteStatusSql } from "./db/queries/remote-status-edits";
+import {
+  deleteUnindexedRemoteStatusTags as deleteUnindexedRemoteStatusTagsSql,
+  insertUnindexedRemoteStatusTags as insertUnindexedRemoteStatusTagsSql,
+  listRemoteStatusTags as listRemoteStatusTagsSql,
+} from "./db/queries/remote-status-tags";
+import { refuseBuriedRemoteStatus as refuseBuriedRemoteStatusSql } from "./db/queries/remote-status-tombstones";
 import {
   claimRemoteStatusThreadBackfill as claimRemoteStatusThreadBackfillSql,
   releaseRemoteStatusThreadBackfill as releaseRemoteStatusThreadBackfillSql,
@@ -40,22 +50,17 @@ import {
   findRemoteStatusByObjectUri as findRemoteStatusByObjectUriSql,
   findRemoteStatusesByIds as findRemoteStatusesByIdsSql,
   findRemoteStatusRefsByObjectUris as findRemoteStatusRefsByObjectUrisSql,
-  listLocalBoostsOfRemoteObject as listLocalBoostsOfRemoteObjectSql,
-  deleteUnindexedRemoteStatusTags as deleteUnindexedRemoteStatusTagsSql,
-  insertUnindexedRemoteStatusTags as insertUnindexedRemoteStatusTagsSql,
-  insertUnindexedRemoteTagNames as insertUnindexedRemoteTagNamesSql,
-  listRemoteStatusTags as listRemoteStatusTagsSql,
   markRemoteStatusesTagsIndexed as markRemoteStatusesTagsIndexedSql,
   listUnindexedRemoteStatuses as listUnindexedRemoteStatusesSql,
   markRemoteStatusTagsIndexed as markRemoteStatusTagsIndexedSql,
   markRemotePollFetched as markRemotePollFetchedSql,
   insertRemoteStatus as insertRemoteStatusSql,
-  refuseBuriedRemoteStatus as refuseBuriedRemoteStatusSql,
-  refuseReplacedRemoteStatus as refuseReplacedRemoteStatusSql,
   upsertRemoteStatus as upsertRemoteStatusSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-statuses";
+import { listLocalBoostsOfRemoteObject as listLocalBoostsOfRemoteObjectSql } from "./db/queries/statuses";
+import { insertUnindexedRemoteTagNames as insertUnindexedRemoteTagNamesSql } from "./db/queries/tags";
 import { settleRemotePollVotesStatement } from "./remote-poll-vote-store";
-import { d1PrepareTyped, queryTyped, runTyped, type TypedSqlLike } from "./typed-sql";
+import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 
 const IdRow = z.object({ id: z.string() });
 const VisibilityRow = z.object({ visibility: z.string() });
@@ -181,7 +186,7 @@ export type RemoteStatusRead = Result<
 >;
 
 /** The first row of a query for one remote status, unparsed, or `undefined` for none. */
-const findRow = (db: D1Database, typed: TypedSqlLike): Promise<Result<unknown, RepositoryError>> =>
+const findRow = (db: D1Database, typed: Statement): Promise<Result<unknown, RepositoryError>> =>
   runD1(async () => (await queryTyped(db, typed, z.unknown()))[0]);
 
 const readRemoteStatus = (queried: Result<unknown, RepositoryError>): RemoteStatusRead => {
@@ -317,12 +322,10 @@ export const recordRemoteTombstone = (
   actorUri: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        "INSERT OR IGNORE INTO remote_status_tombstones (object_uri, actor_uri, created_at) VALUES (?, ?, ?)",
-      )
-      .bind(objectUri, actorUri, nowIso())
-      .run();
+    await d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO ${t.remoteStatusTombstones} (object_uri, actor_uri, created_at) VALUES (${objectUri}, ${actorUri}, ${nowIso()})`,
+    ).run();
   });
 
 /**
@@ -339,15 +342,29 @@ export const findRemoteStatusesByObjectUris = async (
     return ok(new Map());
   }
   const rows = await runD1(async () =>
-    db
-      .prepare(
-        `SELECT id, actor_uri, object_uri, url, content_html, spoiler_text, visibility, sensitive,
-           language, published_at, edited_at, media_json, card_json, poll_json,
-           quote_policy_json
-         FROM remote_statuses WHERE object_uri ${sqlInJsonEach()}`,
-      )
-      .bind(jsonStringArray(unique))
-      .all(),
+    d1PrepareTyped(
+      db,
+      qb
+        .select({
+          id: t.remoteStatuses.id,
+          actor_uri: t.remoteStatuses.actorUri,
+          object_uri: t.remoteStatuses.objectUri,
+          url: t.remoteStatuses.url,
+          content_html: t.remoteStatuses.contentHtml,
+          spoiler_text: t.remoteStatuses.spoilerText,
+          visibility: t.remoteStatuses.visibility,
+          sensitive: t.remoteStatuses.sensitive,
+          language: t.remoteStatuses.language,
+          published_at: t.remoteStatuses.publishedAt,
+          edited_at: t.remoteStatuses.editedAt,
+          media_json: t.remoteStatuses.mediaJson,
+          card_json: t.remoteStatuses.cardJson,
+          poll_json: t.remoteStatuses.pollJson,
+          quote_policy_json: t.remoteStatuses.quotePolicyJson,
+        })
+        .from(t.remoteStatuses)
+        .where(inJsonList(t.remoteStatuses.objectUri, jsonStringArray(unique))),
+    ).all(),
   );
   return rows.map(
     ({ results }) =>
@@ -397,16 +414,18 @@ const remoteStatusTagStatements = (
   visibility: Visibility,
   tags: ReadonlyArray<string>,
 ): D1PreparedStatement[] => [
-  db.prepare("DELETE FROM remote_status_tags WHERE status_id = ?").bind(statusId),
+  d1PrepareTyped(
+    db,
+    qb.delete(t.remoteStatusTags).where(eq(t.remoteStatusTags.statusId, statusId)),
+  ),
   ...(tags.length === 0
     ? []
     : [
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO remote_status_tags (status_id, tag)
-             SELECT ?, value FROM json_each(?) ORDER BY key`,
-          )
-          .bind(statusId, jsonStringArray(tags)),
+        d1PrepareTyped(
+          db,
+          sql`INSERT OR IGNORE INTO ${t.remoteStatusTags} (status_id, tag)
+             SELECT ${statusId}, value FROM json_each(${jsonStringArray(tags)}) ORDER BY key`,
+        ),
       ]),
   d1PrepareTyped(db, markRemoteStatusTagsIndexedSql(statusId)),
   ...recordTagNames(db, searchableTagNames(visibility, tags)),
@@ -536,9 +555,11 @@ const REWRITTEN_COLUMNS = [
  * to the guard, so it is ASCII: a column's own text does not survive that
  * trip when it is not UTF-8 or holds a NUL, and would never compare equal.
  */
-const ROW_VERSION_SQL = REWRITTEN_COLUMNS.map(
-  (column) => `typeof(${column}) || ':' || hex(CAST(${column} AS BLOB))`,
-).join(" || ',' || ");
+const ROW_VERSION_SQL = sql.raw(
+  REWRITTEN_COLUMNS.map(
+    (column) => `typeof(${column}) || ':' || hex(CAST(${column} AS BLOB))`,
+  ).join(" || ',' || "),
+);
 
 const VersionedRow = z.object({
   version: z.string(),
@@ -606,10 +627,10 @@ export const salvageRemoteStatus = async (
   fill: RemoteStatus,
 ): Promise<Result<SalvagedRemoteStatus | undefined, RepositoryError>> => {
   const queried = await runD1(() =>
-    db
-      .prepare(`SELECT *, ${ROW_VERSION_SQL} AS version FROM remote_statuses WHERE id = ?`)
-      .bind(id)
-      .first(),
+    d1PrepareTyped(
+      db,
+      sql`SELECT *, ${ROW_VERSION_SQL} AS version FROM remote_statuses WHERE id = ${id}`,
+    ).first(),
   );
   if (queried.isErr()) {
     return err(queried.error);
@@ -805,16 +826,21 @@ export const overwriteRemoteStatus = async (
   tags: ReadonlyArray<string>,
 ): Promise<Result<void, RepositoryError>> => {
   const written = await runD1Batch(db, [
-    db
-      .prepare(
-        `INSERT INTO remote_status_edits (id, status_id, snapshot_json, created_at)
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO remote_status_edits (id, status_id, snapshot_json, created_at)
          SELECT 'refused', NULL, '', '' FROM remote_statuses
-         WHERE id = ? AND ${ROW_VERSION_SQL} IS NOT ?`,
-      )
-      .bind(status.id, before.version),
-    db
-      .prepare("UPDATE remote_statuses SET edited_at = NULL WHERE id = ? AND actor_uri = ?")
-      .bind(status.id, status.actorUri),
+         WHERE id = ${status.id} AND ${ROW_VERSION_SQL} IS NOT ${before.version}`,
+    ),
+    d1PrepareTyped(
+      db,
+      qb
+        .update(t.remoteStatuses)
+        .set({ editedAt: null })
+        .where(
+          and(eq(t.remoteStatuses.id, status.id), eq(t.remoteStatuses.actorUri, status.actorUri)),
+        ),
+    ),
     remoteStatusRowStatement(db, status, undefined, "Replace"),
     ...remoteSearchDocumentStatements(db, status),
     ...remoteStatusTagStatements(db, status.id, status.visibility, tags),
@@ -957,18 +983,27 @@ export const deleteRemoteStatusById = async (
 ): Promise<Result<RemovedRemoteStatus | undefined, RepositoryError>> => {
   // The local boosts of it go with it (the FK cascade); read them first so their streams hear it.
   const batched = await runD1Batch(db, [
-    db
-      .prepare(
-        `SELECT s.id, s.account_id FROM statuses s
-         JOIN remote_statuses r ON r.id = s.reblog_of_remote_id
-         WHERE r.id = ? AND r.actor_uri = ? AND s.kind = 'LocalReblog'`,
-      )
-      .bind(id, actorUri),
-    db
-      .prepare(
-        "DELETE FROM remote_statuses WHERE id = ? AND actor_uri = ? RETURNING id, visibility",
-      )
-      .bind(id, actorUri),
+    d1PrepareTyped(
+      db,
+      qb
+        .select({ id: t.statuses.id, account_id: t.statuses.accountId })
+        .from(t.statuses)
+        .innerJoin(t.remoteStatuses, eq(t.remoteStatuses.id, t.statuses.reblogOfRemoteId))
+        .where(
+          and(
+            eq(t.remoteStatuses.id, id),
+            eq(t.remoteStatuses.actorUri, actorUri),
+            eq(t.statuses.kind, literal("LocalReblog")),
+          ),
+        ),
+    ),
+    d1PrepareTyped(
+      db,
+      qb
+        .delete(t.remoteStatuses)
+        .where(and(eq(t.remoteStatuses.id, id), eq(t.remoteStatuses.actorUri, actorUri)))
+        .returning({ id: t.remoteStatuses.id, visibility: t.remoteStatuses.visibility }),
+    ),
   ]);
   if (batched.isErr()) {
     return err(batched.error);
@@ -994,12 +1029,14 @@ export const setRemoteStatusSensitive = async (
   sensitive: boolean,
 ): Promise<Result<Readonly<{ public: boolean }> | undefined, RepositoryError>> =>
   runD1(async () => {
-    const found = await db
-      .prepare(
-        "UPDATE remote_statuses SET sensitive = ? WHERE id = ? AND actor_uri = ? RETURNING visibility",
-      )
-      .bind(sensitive ? 1 : 0, id, actorUri)
-      .first();
+    const found = await d1PrepareTyped(
+      db,
+      qb
+        .update(t.remoteStatuses)
+        .set({ sensitive: sensitive ? 1 : 0 })
+        .where(and(eq(t.remoteStatuses.id, id), eq(t.remoteStatuses.actorUri, actorUri)))
+        .returning({ visibility: t.remoteStatuses.visibility }),
+    ).first();
     const row = parseRows(VisibilityRow, [found])[0];
     return row ? { public: row.visibility === "public" } : undefined;
   });

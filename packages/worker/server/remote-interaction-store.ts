@@ -5,17 +5,21 @@ import { nowIso } from "./clock";
 import { newEntityId } from "./ids";
 import type { Result } from "neverthrow";
 import { CountedRow, queryTyped, runTyped } from "./typed-sql";
+import { listStatusReachInboxes as listStatusReachInboxesSql } from "./db/queries/remote-actors";
 import {
   deleteRemoteAnnounce as deleteRemoteAnnounceSql,
   deleteRemoteAnnounceByActivity as deleteRemoteAnnounceByActivitySql,
-  deleteRemoteFavourite as deleteRemoteFavouriteSql,
-  findUndoneBeforeArrival as findUndoneBeforeArrivalSql,
-  listPollInteractorInboxes as listPollInteractorInboxesSql,
-  listStatusReachInboxes as listStatusReachInboxesSql,
-  rememberUndone as rememberUndoneSql,
   upsertRemoteAnnounce as upsertRemoteAnnounceSql,
+} from "./db/queries/remote-announces";
+import {
+  deleteRemoteFavourite as deleteRemoteFavouriteSql,
   upsertRemoteFavourite as upsertRemoteFavouriteSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-favourites";
+import { listPollInteractorInboxes as listPollInteractorInboxesSql } from "./db/queries/statuses";
+import {
+  findUndoneBeforeArrival as findUndoneBeforeArrivalSql,
+  rememberUndone as rememberUndoneSql,
+} from "./db/queries/undone-before-arrival";
 
 const IdRow = z.object({ id: z.string().nullable() });
 const IdCreatedAtRow = z.object({ id: z.string().nullable(), created_at: z.string() });

@@ -8,7 +8,7 @@ import { type RepositoryError, runD1 } from "./d1";
 import {
   listAccountsDueKeyRotation as listAccountsDueKeyRotationSql,
   rotateAccountKeys as rotateAccountKeysSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/accounts";
 import { instanceActorKeyDates, rotateInstanceActorKeys } from "./instance-actor";
 import { generateAccountKeys } from "./keys";
 import { sendActorUpdate } from "./local-actor";

@@ -5,10 +5,12 @@ import { z } from "zod";
 import { type RepositoryError, runD1 } from "./d1";
 import {
   claimLocalPollEnd as claimLocalPollEndSql,
-  claimRemotePollEnd as claimRemotePollEndSql,
   findLocalPollEndQueued as findLocalPollEndQueuedSql,
+} from "./db/queries/polls";
+import {
+  claimRemotePollEnd as claimRemotePollEndSql,
   findRemotePollEndQueued as findRemotePollEndQueuedSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-statuses";
 import { queryTyped } from "./typed-sql";
 
 const NullableIdRow = z.object({ id: z.string().nullable() });

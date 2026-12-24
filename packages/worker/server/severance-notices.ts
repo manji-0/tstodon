@@ -1,3 +1,7 @@
+import { sql } from "drizzle-orm";
+import { inJsonList, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { OutboxJob } from "@tstodon/domain";
 import { type Result } from "neverthrow";
 import { z } from "zod";
@@ -40,18 +44,24 @@ const claimNotices = (
   limit: number,
 ): Promise<Result<NoticeRow[], RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `UPDATE severance_notices SET claimed_at = ?1
-         WHERE id IN (
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .update(t.severanceNotices)
+        .set({ claimedAt: new Date(nowMs).toISOString() })
+        .where(sql`${t.severanceNotices.id} IN (
            SELECT id FROM severance_notices
-           WHERE claimed_at IS NULL OR claimed_at < ?2
-           ORDER BY id LIMIT ?3
-         )
-         RETURNING id, kind, account_id, actor_uri, follow_activity_id`,
-      )
-      .bind(new Date(nowMs).toISOString(), new Date(nowMs - CLAIM_EXPIRES_MS).toISOString(), limit)
-      .all();
+           WHERE claimed_at IS NULL OR claimed_at < ${new Date(nowMs - CLAIM_EXPIRES_MS).toISOString()}
+           ORDER BY id LIMIT ${limit}
+         )`)
+        .returning({
+          id: t.severanceNotices.id,
+          kind: t.severanceNotices.kind,
+          account_id: t.severanceNotices.accountId,
+          actor_uri: t.severanceNotices.actorUri,
+          follow_activity_id: t.severanceNotices.followActivityId,
+        }),
+    ).all();
     return parseRows(NoticeRowSchema, results);
   });
 
@@ -63,14 +73,19 @@ const settleNotices = (
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
     await db.batch([
-      db
-        .prepare("DELETE FROM severance_notices WHERE id IN (SELECT value FROM json_each(?))")
-        .bind(jsonStringArray(sent)),
-      db
-        .prepare(
-          "UPDATE severance_notices SET claimed_at = NULL WHERE id IN (SELECT value FROM json_each(?))",
-        )
-        .bind(jsonStringArray(unsent)),
+      d1PrepareTyped(
+        db,
+        qb
+          .delete(t.severanceNotices)
+          .where(inJsonList(t.severanceNotices.id, jsonStringArray(sent))),
+      ),
+      d1PrepareTyped(
+        db,
+        qb
+          .update(t.severanceNotices)
+          .set({ claimedAt: null })
+          .where(inJsonList(t.severanceNotices.id, jsonStringArray(unsent))),
+      ),
     ]);
   });
 
@@ -79,7 +94,15 @@ export const hasSeveranceNotices = async (env: Env): Promise<boolean> => {
   const found = await runD1(async () =>
     parseRows(
       z.object({ one: z.number() }),
-      (await env.DB.prepare("SELECT 1 AS one FROM severance_notices LIMIT 1").all()).results,
+      (
+        await d1PrepareTyped(
+          env.DB,
+          qb
+            .select({ one: sql`1`.as("one") })
+            .from(t.severanceNotices)
+            .limit(1),
+        ).all()
+      ).results,
     ),
   );
   return found.isOk() && found.value.length > 0;

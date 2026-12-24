@@ -1,3 +1,7 @@
+import { and, desc, eq, lt, or, sql, type SQL } from "drizzle-orm";
+import { inJsonList, jsonValues, literal, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { ApiAccountRelationshipSeveranceEventJSON } from "@tstodon/api";
 import { schemaResult } from "@tstodon/core";
 import { err, type Result } from "neverthrow";
@@ -70,17 +74,14 @@ export type SeveredFollow = Readonly<{
  * covers its subdomains, as `Account.by_domain_and_subdomains`. An empty
  * domain matches no actor.
  */
-const actorMatch = (scope: SeveranceScope): Readonly<{ sql: string; binds: string[] }> => {
+const actorMatch = (scope: SeveranceScope): SQL => {
   switch (scope.kind) {
     case "Domain": {
       if (scope.domain === "") {
-        return { sql: "0", binds: [] };
+        return sql`0`;
       }
       const { from, to } = hostKeyRange(scope.domain);
-      return {
-        sql: "((r.host_key >= ? AND r.host_key < ?) OR (r.uri_host_key >= ? AND r.uri_host_key < ?))",
-        binds: [from, to, from, to],
-      };
+      return sql`((r.host_key >= ${from} AND r.host_key < ${to}) OR (r.uri_host_key >= ${from} AND r.uri_host_key < ${to}))`;
     }
   }
 };
@@ -110,12 +111,12 @@ export const severRelationships = async (
   db: D1Database,
   input: SeveranceInput,
 ): Promise<Result<ReadonlyArray<AccountSeveranceEvent>, RepositoryError>> => {
-  const { sql: match, binds } = actorMatch(input.scope);
-  const matchingActors = `SELECT r.actor_uri FROM remote_actors r WHERE ${match}`;
+  const match = actorMatch(input.scope);
+  const matchingActors = sql`SELECT r.actor_uri FROM remote_actors r WHERE ${match}`;
   const affected = await runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT DISTINCT local_account_id FROM (
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT DISTINCT local_account_id FROM (
            SELECT o.account_id AS local_account_id
            FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
            WHERE o.state = 'Accepted' AND ${match}
@@ -124,9 +125,7 @@ export const severRelationships = async (
            FROM remote_follows f JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
            WHERE f.follow_kind = 'Accepted' AND ${match}
          )`,
-      )
-      .bind(...binds, ...binds)
-      .all();
+    ).all();
     return (results ?? []).flatMap((row) => {
       const parsed = schemaResult(AccountIdRowSchema)(row);
       return parsed.isOk() ? [parsed.value.local_account_id] : [];
@@ -139,87 +138,87 @@ export const severRelationships = async (
   const eventId = newEntityId();
   const accountEvents = affected.value.map((accountId) => ({ id: newEntityId(), accountId }));
   const removals = [
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO severance_notices
+    d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO severance_notices
            (id, kind, account_id, actor_uri, follow_activity_id, created_at)
-         SELECT 'Undo:' || o.id, 'Undo', o.account_id, o.actor_uri, o.follow_activity_id, ?
+         SELECT 'Undo:' || o.id, 'Undo', o.account_id, o.actor_uri, o.follow_activity_id, ${now}
          FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
          WHERE o.state = 'Accepted' AND o.follow_activity_id IS NOT NULL AND ${match}`,
-      )
-      .bind(now, ...binds),
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO severance_notices
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO severance_notices
            (id, kind, account_id, actor_uri, follow_activity_id, created_at)
          SELECT 'Reject:' || f.id, 'Reject', f.target_account_id, f.remote_actor_uri,
-                f.follow_activity_id, ?
+                f.follow_activity_id, ${now}
          FROM remote_follows f JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
          WHERE f.follow_kind = 'Accepted' AND ${match}`,
-      )
-      .bind(now, ...binds),
+    ),
     // Mastodon purges the account's `list_accounts`, those of the requests it keeps too.
-    db
-      .prepare(
-        `DELETE FROM account_list_remote_members WHERE outbound_follow_id IN (
+    d1PrepareTyped(
+      db,
+      sql`DELETE FROM account_list_remote_members WHERE outbound_follow_id IN (
            SELECT o.id FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
            WHERE o.state = 'Requested' AND ${match}
          )`,
-      )
-      .bind(...binds),
-    db
-      .prepare(
-        `DELETE FROM outbound_follows WHERE state = 'Accepted' AND actor_uri IN (${matchingActors})`,
-      )
-      .bind(...binds),
-    db
-      .prepare(`DELETE FROM remote_follows WHERE remote_actor_uri IN (${matchingActors})`)
-      .bind(...binds),
+    ),
+    d1PrepareTyped(
+      db,
+      sql`DELETE FROM outbound_follows WHERE state = 'Accepted' AND actor_uri IN (${matchingActors})`,
+    ),
+    d1PrepareTyped(
+      db,
+      sql`DELETE FROM remote_follows WHERE remote_actor_uri IN (${matchingActors})`,
+    ),
   ];
   if (accountEvents.length === 0) {
     const removed = await runD1Batch(db, removals);
     return removed.map(() => []);
   }
   const written = await runD1Batch(db, [
-    db
-      .prepare(
-        `INSERT INTO relationship_severance_events (id, type, target_name, purged, created_at)
-         VALUES (?, ?, ?, 0, ?)`,
-      )
-      .bind(eventId, input.type, input.targetName, now),
-    db
-      .prepare(
-        `INSERT INTO severed_relationships
+    d1PrepareTyped(
+      db,
+      qb.insert(t.relationshipSeveranceEvents).values({
+        id: eventId,
+        type: input.type,
+        targetName: input.targetName,
+        purged: 0,
+        createdAt: now,
+      }),
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO severed_relationships
            (id, event_id, local_account_id, remote_acct, direction, show_reblogs, notify, languages_json, created_at)
-         SELECT o.id, ?, o.account_id, r.username || '@' || r.domain, 'active',
-                o.reblogs, o.notify, o.languages_json, ?
+         SELECT o.id, ${eventId}, o.account_id, r.username || '@' || r.domain, 'active',
+                o.reblogs, o.notify, o.languages_json, ${now}
          FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
          WHERE o.state = 'Accepted' AND ${match}`,
-      )
-      .bind(eventId, now, ...binds),
-    db
-      .prepare(
-        `INSERT INTO severed_relationships
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO severed_relationships
            (id, event_id, local_account_id, remote_acct, direction, show_reblogs, notify, languages_json, created_at)
-         SELECT f.id, ?, f.target_account_id, r.username || '@' || r.domain, 'passive',
-                NULL, NULL, NULL, ?
+         SELECT f.id, ${eventId}, f.target_account_id, r.username || '@' || r.domain, 'passive',
+                NULL, NULL, NULL, ${now}
          FROM remote_follows f JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
          WHERE f.follow_kind = 'Accepted' AND ${match}`,
-      )
-      .bind(eventId, now, ...binds),
+    ),
     ...accountEvents.map(({ id, accountId }) =>
-      db
-        .prepare(
-          `INSERT INTO account_severance_events
-             (id, event_id, account_id, followers_count, following_count, created_at)
-           VALUES (?, ?, ?,
-             (SELECT COUNT(*) FROM severed_relationships
-                WHERE event_id = ? AND local_account_id = ? AND direction = 'passive'),
-             (SELECT COUNT(*) FROM severed_relationships
-                WHERE event_id = ? AND local_account_id = ? AND direction = 'active'),
-             ?)`,
-        )
-        .bind(id, eventId, accountId, eventId, accountId, eventId, accountId, now),
+      d1PrepareTyped(
+        db,
+        qb.insert(t.accountSeveranceEvents).values({
+          id: id,
+          eventId: eventId,
+          accountId: accountId,
+          followersCount: sql`(SELECT COUNT(*) FROM severed_relationships
+                WHERE event_id = ${eventId} AND local_account_id = ${accountId} AND direction = 'passive')`,
+          followingCount: sql`(SELECT COUNT(*) FROM severed_relationships
+                WHERE event_id = ${eventId} AND local_account_id = ${accountId} AND direction = 'active')`,
+          createdAt: now,
+        }),
+      ),
     ),
     ...removals,
   ]);
@@ -248,26 +247,24 @@ export const listDomainPeers = async (
   limit: number,
 ): Promise<Result<string[], RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT DISTINCT actor_uri FROM (
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT DISTINCT actor_uri FROM (
            SELECT o.actor_uri
-           FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
-           WHERE o.account_id = ?1 AND ?2 IN (r.host, r.uri_host)
+           FROM ${t.outboundFollows} o JOIN ${t.remoteActors} r ON r.actor_uri = o.actor_uri
+           WHERE o.account_id = ${accountId} AND ${domain} IN (r.host, r.uri_host)
            UNION ALL
            SELECT f.remote_actor_uri
-           FROM remote_follows f JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
-           WHERE f.target_account_id = ?1 AND ?2 IN (r.host, r.uri_host)
+           FROM ${t.remoteFollows} f JOIN ${t.remoteActors} r ON r.actor_uri = f.remote_actor_uri
+           WHERE f.target_account_id = ${accountId} AND ${domain} IN (r.host, r.uri_host)
            UNION ALL
            SELECT n.from_actor_uri
-           FROM notifications n JOIN remote_actors r ON r.actor_uri = n.from_actor_uri
-           WHERE n.account_id = ?1 AND ?2 IN (r.host, r.uri_host)
+           FROM ${t.notifications} n JOIN ${t.remoteActors} r ON r.actor_uri = n.from_actor_uri
+           WHERE n.account_id = ${accountId} AND ${domain} IN (r.host, r.uri_host)
          )
-         WHERE actor_uri > ?3
-         ORDER BY actor_uri LIMIT ?4`,
-      )
-      .bind(accountId, domain, afterActorUri, limit)
-      .all();
+         WHERE actor_uri > ${afterActorUri}
+         ORDER BY actor_uri LIMIT ${limit}`,
+    ).all();
     return (results ?? []).flatMap((raw) => {
       const row = schemaResult(ActorUriRowSchema)(raw);
       return row.isOk() ? [row.value.actor_uri] : [];
@@ -321,67 +318,76 @@ export const severAccountPage = async (
 ): Promise<Result<SeveredAccountPage, RepositoryError>> => {
   const now = nowIso();
   const actors = jsonStringArray(page.actorUris);
-  const active = `FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
-     WHERE o.account_id = ? AND o.state = 'Accepted'
-       AND o.actor_uri IN (SELECT value FROM json_each(?))`;
-  const passive = `FROM remote_follows f JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
-     WHERE f.target_account_id = ? AND f.follow_kind = 'Accepted'
-       AND f.remote_actor_uri IN (SELECT value FROM json_each(?))`;
+  const active = sql`FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
+     WHERE o.account_id = ${page.accountId} AND o.state = 'Accepted'
+       AND o.actor_uri IN ${jsonValues(actors)}`;
+  const passive = sql`FROM remote_follows f JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
+     WHERE f.target_account_id = ${page.accountId} AND f.follow_kind = 'Accepted'
+       AND f.remote_actor_uri IN ${jsonValues(actors)}`;
   const written = await runD1Batch(db, [
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO relationship_severance_events (id, type, target_name, purged, created_at)
-         SELECT ?, ?, ?, 0, ?
+    d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO relationship_severance_events (id, type, target_name, purged, created_at)
+         SELECT ${page.eventId}, ${page.type}, ${page.targetName}, 0, ${now}
          WHERE EXISTS (SELECT 1 ${active}) OR EXISTS (SELECT 1 ${passive})`,
-      )
-      .bind(
-        page.eventId,
-        page.type,
-        page.targetName,
-        now,
-        page.accountId,
-        actors,
-        page.accountId,
-        actors,
-      ),
-    db
-      .prepare(
-        `INSERT INTO severed_relationships
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO severed_relationships
            (id, event_id, local_account_id, remote_acct, direction, show_reblogs, notify, languages_json, created_at)
-         SELECT o.id, ?, o.account_id, r.username || '@' || r.domain, 'active',
-                o.reblogs, o.notify, o.languages_json, ?
+         SELECT o.id, ${page.eventId}, o.account_id, r.username || '@' || r.domain, 'active',
+                o.reblogs, o.notify, o.languages_json, ${now}
          ${active}`,
-      )
-      .bind(page.eventId, now, page.accountId, actors),
-    db
-      .prepare(
-        `INSERT INTO severed_relationships
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO severed_relationships
            (id, event_id, local_account_id, remote_acct, direction, show_reblogs, notify, languages_json, created_at)
-         SELECT f.id, ?, f.target_account_id, r.username || '@' || r.domain, 'passive',
-                NULL, NULL, NULL, ?
+         SELECT f.id, ${page.eventId}, f.target_account_id, r.username || '@' || r.domain, 'passive',
+                NULL, NULL, NULL, ${now}
          ${passive}`,
-      )
-      .bind(page.eventId, now, page.accountId, actors),
-    db
-      .prepare(
-        `DELETE FROM outbound_follows
-         WHERE account_id = ? AND actor_uri IN (SELECT value FROM json_each(?))
-         RETURNING actor_uri, follow_activity_id`,
-      )
-      .bind(page.accountId, actors),
-    db
-      .prepare(
-        `DELETE FROM remote_follows
-         WHERE target_account_id = ? AND remote_actor_uri IN (SELECT value FROM json_each(?))
-         RETURNING remote_actor_uri AS actor_uri, follow_activity_id`,
-      )
-      .bind(page.accountId, actors),
-    db
-      .prepare(
-        `DELETE FROM notifications
-         WHERE account_id = ? AND from_actor_uri IN (SELECT value FROM json_each(?))`,
-      )
-      .bind(page.accountId, actors),
+    ),
+    d1PrepareTyped(
+      db,
+      qb
+        .delete(t.outboundFollows)
+        .where(
+          and(
+            eq(t.outboundFollows.accountId, page.accountId),
+            inJsonList(t.outboundFollows.actorUri, actors),
+          ),
+        )
+        .returning({
+          actor_uri: t.outboundFollows.actorUri,
+          follow_activity_id: t.outboundFollows.followActivityId,
+        }),
+    ),
+    d1PrepareTyped(
+      db,
+      qb
+        .delete(t.remoteFollows)
+        .where(
+          and(
+            eq(t.remoteFollows.targetAccountId, page.accountId),
+            inJsonList(t.remoteFollows.remoteActorUri, actors),
+          ),
+        )
+        .returning({
+          actor_uri: sql`${t.remoteFollows.remoteActorUri}`.as("actor_uri"),
+          follow_activity_id: t.remoteFollows.followActivityId,
+        }),
+    ),
+    d1PrepareTyped(
+      db,
+      qb
+        .delete(t.notifications)
+        .where(
+          and(
+            eq(t.notifications.accountId, page.accountId),
+            inJsonList(t.notifications.fromActorUri, actors),
+          ),
+        ),
+    ),
   ]);
   return written.map((results) => ({
     unfollowed: removedFollows(results[3]),
@@ -423,18 +429,16 @@ export const listActorPeers = async (
   limit: number,
 ): Promise<Result<string[], RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT account_id FROM (
-           SELECT account_id FROM outbound_follows WHERE actor_uri = ?1
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT account_id FROM (
+           SELECT account_id FROM ${t.outboundFollows} WHERE actor_uri = ${actorUri}
            UNION
-           SELECT target_account_id FROM remote_follows WHERE remote_actor_uri = ?1
+           SELECT target_account_id FROM ${t.remoteFollows} WHERE remote_actor_uri = ${actorUri}
          )
-         WHERE account_id > ?2
-         ORDER BY account_id LIMIT ?3`,
-      )
-      .bind(actorUri, afterAccountId, limit)
-      .all();
+         WHERE account_id > ${afterAccountId}
+         ORDER BY account_id LIMIT ${limit}`,
+    ).all();
     return parseRows(AccountIdsPageRowSchema, results).map((row) => row.account_id);
   });
 
@@ -451,16 +455,23 @@ export const listStalledSuspendedActors = async (
   limit: number,
 ): Promise<Result<string[], RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT m.actor_uri FROM remote_actor_moderation m
-         WHERE m.moderation = 'Suspended' AND m.updated_at < ?
-           AND (EXISTS (SELECT 1 FROM remote_follows f WHERE f.remote_actor_uri = m.actor_uri)
-             OR EXISTS (SELECT 1 FROM outbound_follows o WHERE o.actor_uri = m.actor_uri))
-         LIMIT ?`,
-      )
-      .bind(before, limit)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ actor_uri: t.remoteActorModeration.actorUri })
+        .from(t.remoteActorModeration)
+        .where(
+          and(
+            eq(t.remoteActorModeration.moderation, literal("Suspended")),
+            lt(t.remoteActorModeration.updatedAt, before),
+            or(
+              sql`EXISTS (SELECT 1 FROM remote_follows f WHERE f.remote_actor_uri = ${t.remoteActorModeration.actorUri})`,
+              sql`EXISTS (SELECT 1 FROM outbound_follows o WHERE o.actor_uri = ${t.remoteActorModeration.actorUri})`,
+            ),
+          ),
+        )
+        .limit(limit),
+    ).all();
     return parseRows(ActorUriPageRowSchema, results).map((row) => row.actor_uri);
   });
 
@@ -491,78 +502,81 @@ export const severActorPage = async (
   const now = nowIso();
   const accounts = jsonStringArray(page.accountIds);
   const accountEvents = page.accountIds.map((accountId) => ({ id: newEntityId(), accountId }));
-  const active = `FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
-     WHERE o.actor_uri = ? AND o.state = 'Accepted'
-       AND o.account_id IN (SELECT value FROM json_each(?))`;
-  const passive = `FROM remote_follows f JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
-     WHERE f.remote_actor_uri = ? AND f.follow_kind = 'Accepted'
-       AND f.target_account_id IN (SELECT value FROM json_each(?))`;
+  const active = sql`FROM outbound_follows o JOIN remote_actors r ON r.actor_uri = o.actor_uri
+     WHERE o.actor_uri = ${page.actorUri} AND o.state = 'Accepted'
+       AND o.account_id IN ${jsonValues(accounts)}`;
+  const passive = sql`FROM remote_follows f JOIN remote_actors r ON r.actor_uri = f.remote_actor_uri
+     WHERE f.remote_actor_uri = ${page.actorUri} AND f.follow_kind = 'Accepted'
+       AND f.target_account_id IN ${jsonValues(accounts)}`;
   const written = await runD1Batch(db, [
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO relationship_severance_events (id, type, target_name, purged, created_at)
-         SELECT ?, ?, ?, 0, ?
+    d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO relationship_severance_events (id, type, target_name, purged, created_at)
+         SELECT ${page.eventId}, ${page.type}, ${page.targetName}, 0, ${now}
          WHERE EXISTS (SELECT 1 ${active}) OR EXISTS (SELECT 1 ${passive})`,
-      )
-      .bind(
-        page.eventId,
-        page.type,
-        page.targetName,
-        now,
-        page.actorUri,
-        accounts,
-        page.actorUri,
-        accounts,
-      ),
-    db
-      .prepare(
-        `INSERT INTO severed_relationships
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO severed_relationships
            (id, event_id, local_account_id, remote_acct, direction, show_reblogs, notify, languages_json, created_at)
-         SELECT o.id, ?, o.account_id, r.username || '@' || r.domain, 'active',
-                o.reblogs, o.notify, o.languages_json, ?
+         SELECT o.id, ${page.eventId}, o.account_id, r.username || '@' || r.domain, 'active',
+                o.reblogs, o.notify, o.languages_json, ${now}
          ${active}`,
-      )
-      .bind(page.eventId, now, page.actorUri, accounts),
-    db
-      .prepare(
-        `INSERT INTO severed_relationships
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO severed_relationships
            (id, event_id, local_account_id, remote_acct, direction, show_reblogs, notify, languages_json, created_at)
-         SELECT f.id, ?, f.target_account_id, r.username || '@' || r.domain, 'passive',
-                NULL, NULL, NULL, ?
+         SELECT f.id, ${page.eventId}, f.target_account_id, r.username || '@' || r.domain, 'passive',
+                NULL, NULL, NULL, ${now}
          ${passive}`,
-      )
-      .bind(page.eventId, now, page.actorUri, accounts),
-    db
-      .prepare(
-        `INSERT INTO account_severance_events
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO ${t.accountSeveranceEvents}
            (id, event_id, account_id, followers_count, following_count, created_at)
-         SELECT json_extract(e.value, '$.id'), ?1, json_extract(e.value, '$.accountId'),
-           (SELECT COUNT(*) FROM severed_relationships
-              WHERE event_id = ?1 AND local_account_id = json_extract(e.value, '$.accountId')
+         SELECT json_extract(e.value, '$.id'), ${page.eventId}, json_extract(e.value, '$.accountId'),
+           (SELECT COUNT(*) FROM ${t.severedRelationships}
+              WHERE event_id = ${page.eventId} AND local_account_id = json_extract(e.value, '$.accountId')
                 AND direction = 'passive'),
-           (SELECT COUNT(*) FROM severed_relationships
-              WHERE event_id = ?1 AND local_account_id = json_extract(e.value, '$.accountId')
+           (SELECT COUNT(*) FROM ${t.severedRelationships}
+              WHERE event_id = ${page.eventId} AND local_account_id = json_extract(e.value, '$.accountId')
                 AND direction = 'active'),
-           ?2
-         FROM json_each(?3) e
-         WHERE EXISTS (SELECT 1 FROM severed_relationships
-                       WHERE event_id = ?1 AND local_account_id = json_extract(e.value, '$.accountId'))`,
-      )
-      .bind(page.eventId, now, JSON.stringify(accountEvents)),
-    db
-      .prepare(
-        `DELETE FROM outbound_follows
-         WHERE actor_uri = ? AND account_id IN (SELECT value FROM json_each(?))
-         RETURNING account_id, follow_activity_id`,
-      )
-      .bind(page.actorUri, accounts),
-    db
-      .prepare(
-        `DELETE FROM remote_follows
-         WHERE remote_actor_uri = ? AND target_account_id IN (SELECT value FROM json_each(?))
-         RETURNING target_account_id AS account_id, follow_activity_id`,
-      )
-      .bind(page.actorUri, accounts),
+           ${now}
+         FROM json_each(${JSON.stringify(accountEvents)}) e
+         WHERE EXISTS (SELECT 1 FROM ${t.severedRelationships}
+                       WHERE event_id = ${page.eventId} AND local_account_id = json_extract(e.value, '$.accountId'))`,
+    ),
+    d1PrepareTyped(
+      db,
+      qb
+        .delete(t.outboundFollows)
+        .where(
+          and(
+            eq(t.outboundFollows.actorUri, page.actorUri),
+            inJsonList(t.outboundFollows.accountId, accounts),
+          ),
+        )
+        .returning({
+          account_id: t.outboundFollows.accountId,
+          follow_activity_id: t.outboundFollows.followActivityId,
+        }),
+    ),
+    d1PrepareTyped(
+      db,
+      qb
+        .delete(t.remoteFollows)
+        .where(
+          and(
+            eq(t.remoteFollows.remoteActorUri, page.actorUri),
+            inJsonList(t.remoteFollows.targetAccountId, accounts),
+          ),
+        )
+        .returning({
+          account_id: sql`${t.remoteFollows.targetAccountId}`.as("account_id"),
+          follow_activity_id: t.remoteFollows.followActivityId,
+        }),
+    ),
   ]);
   if (written.isErr()) {
     return err(written.error);
@@ -589,7 +603,7 @@ const EventRowSchema = z.object({
   created_at: z.string(),
 });
 
-const EVENT_SELECT = `SELECT a.id, a.account_id, e.type, e.target_name, e.purged,
+const EVENT_SELECT = sql`SELECT a.id, a.account_id, e.type, e.target_name, e.purged,
        a.followers_count, a.following_count, a.created_at
 FROM account_severance_events a
 JOIN relationship_severance_events e ON e.id = a.event_id`;
@@ -625,40 +639,27 @@ export const finishAccountSeverance = async (
   accountId: string,
 ): Promise<Result<AccountSeveranceEvent | undefined, RepositoryError>> => {
   const written = await runD1Batch(db, [
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO account_severance_events
+    d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO ${t.accountSeveranceEvents}
              (id, event_id, account_id, followers_count, following_count, created_at)
-           SELECT ?, ?, ?,
-             (SELECT COUNT(*) FROM severed_relationships
-                WHERE event_id = ? AND local_account_id = ? AND direction = 'passive'),
-             (SELECT COUNT(*) FROM severed_relationships
-                WHERE event_id = ? AND local_account_id = ? AND direction = 'active'),
-             ?
-           WHERE EXISTS (SELECT 1 FROM severed_relationships WHERE event_id = ? AND local_account_id = ?)`,
-      )
-      .bind(
-        newEntityId(),
-        eventId,
-        accountId,
-        eventId,
-        accountId,
-        eventId,
-        accountId,
-        nowIso(),
-        eventId,
-        accountId,
-      ),
-    db
-      .prepare(
-        `${EVENT_SELECT}
-           WHERE a.event_id = ? AND a.account_id = ?
+           SELECT ${newEntityId()}, ${eventId}, ${accountId},
+             (SELECT COUNT(*) FROM ${t.severedRelationships}
+                WHERE event_id = ${eventId} AND local_account_id = ${accountId} AND direction = 'passive'),
+             (SELECT COUNT(*) FROM ${t.severedRelationships}
+                WHERE event_id = ${eventId} AND local_account_id = ${accountId} AND direction = 'active'),
+             ${nowIso()}
+           WHERE EXISTS (SELECT 1 FROM ${t.severedRelationships} WHERE event_id = ${eventId} AND local_account_id = ${accountId})`,
+    ),
+    d1PrepareTyped(
+      db,
+      sql`${EVENT_SELECT}
+           WHERE a.event_id = ${eventId} AND a.account_id = ${accountId}
              AND NOT EXISTS (
                SELECT 1 FROM notifications n
                WHERE n.account_id = a.account_id AND n.severance_event_id = a.id
              )`,
-      )
-      .bind(eventId, accountId),
+    ),
   ]);
   return written.map((results) => (results[1]?.results ?? []).flatMap(eventFromRow)[0]);
 };
@@ -672,10 +673,10 @@ export const findAccountSeveranceEvents = async (
     if (ids.length === 0) {
       return [];
     }
-    const { results } = await db
-      .prepare(`${EVENT_SELECT} WHERE a.id IN (SELECT value FROM json_each(?)) ORDER BY a.id`)
-      .bind(jsonStringArray(ids))
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`${EVENT_SELECT} WHERE a.id IN ${jsonValues(jsonStringArray(ids))} ORDER BY a.id`,
+    ).all();
     return (results ?? []).flatMap(eventFromRow);
   });
 
@@ -688,10 +689,10 @@ export const listAccountSeveranceEvents = async (
   accountId: string,
 ): Promise<Result<AccountSeveranceEvent[], RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(`${EVENT_SELECT} WHERE a.account_id = ? ORDER BY a.id DESC LIMIT ?`)
-      .bind(accountId, SEVERED_EVENTS_SHOWN)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`${EVENT_SELECT} WHERE a.account_id = ${accountId} ORDER BY a.id DESC LIMIT ${SEVERED_EVENTS_SHOWN}`,
+    ).all();
     return (results ?? []).flatMap(eventFromRow);
   });
 
@@ -702,10 +703,10 @@ export const findOwnSeveranceEvent = async (
   id: string,
 ): Promise<Result<AccountSeveranceEvent | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(`${EVENT_SELECT} WHERE a.id = ? AND a.account_id = ?`)
-      .bind(id, accountId)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`${EVENT_SELECT} WHERE a.id = ${id} AND a.account_id = ${accountId}`,
+    ).all();
     return (results ?? []).flatMap(eventFromRow)[0];
   });
 
@@ -723,16 +724,31 @@ export const listSeveredFollows = async (
   direction: SeveranceDirection,
 ): Promise<Result<SeveredFollow[], RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT s.remote_acct, s.show_reblogs, s.notify, s.languages_json
-         FROM severed_relationships s
-         JOIN account_severance_events a ON a.event_id = s.event_id AND a.account_id = s.local_account_id
-         WHERE a.id = ? AND s.direction = ?
-         ORDER BY s.id DESC`,
-      )
-      .bind(event.id, direction === "following" ? "active" : "passive")
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          remote_acct: t.severedRelationships.remoteAcct,
+          show_reblogs: t.severedRelationships.showReblogs,
+          notify: t.severedRelationships.notify,
+          languages_json: t.severedRelationships.languagesJson,
+        })
+        .from(t.severedRelationships)
+        .innerJoin(
+          t.accountSeveranceEvents,
+          and(
+            eq(t.accountSeveranceEvents.eventId, t.severedRelationships.eventId),
+            eq(t.accountSeveranceEvents.accountId, t.severedRelationships.localAccountId),
+          ),
+        )
+        .where(
+          and(
+            eq(t.accountSeveranceEvents.id, event.id),
+            eq(t.severedRelationships.direction, direction === "following" ? "active" : "passive"),
+          ),
+        )
+        .orderBy(desc(t.severedRelationships.id)),
+    ).all();
     return (results ?? []).flatMap((raw) => {
       const row = schemaResult(FollowRowSchema)(raw);
       return row.isOk()

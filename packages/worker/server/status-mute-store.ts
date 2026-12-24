@@ -4,10 +4,10 @@ import { nowIso } from "./clock";
 import { jsonStringArray, runD1, type RepositoryError } from "./d1";
 import {
   listStatusMuteRoots as listStatusMuteRootsSql,
-  listStatusReplyAncestorLinks as listStatusReplyAncestorLinksSql,
   muteStatus as muteStatusSql,
   unmuteStatus as unmuteStatusSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/status-mutes";
+import { listStatusReplyAncestorLinks as listStatusReplyAncestorLinksSql } from "./db/queries/statuses";
 import type {
   InstanceIdentity,
   LocalStatus,

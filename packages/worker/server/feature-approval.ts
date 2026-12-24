@@ -1,7 +1,10 @@
 import type { ApiFeaturePolicyJSON } from "@tstodon/api";
 import { Collection, type LocalAccount, type RemoteActor } from "@tstodon/domain";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { jsonStringArray, parseRows, runD1 } from "./d1";
+import { jsonValues } from "./db/builder";
+import { d1PrepareTyped } from "./typed-sql";
 
 /**
  * Who a rendered account's `feature_approval.current_user` is for: the
@@ -55,20 +58,20 @@ export const loadFeatureViewer = async (
     return { ...ANONYMOUS_VIEWER, accountId: viewerId };
   }
   const read = await runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT 'follows' AS relation, target_account_id AS target FROM follows
-         WHERE follower_account_id = ?1 AND kind = 'Accepted' AND target_account_id IN (SELECT value FROM json_each(?2))
+    const localIdsJson = jsonStringArray(localIds);
+    const actorUrisJson = jsonStringArray(actorUris);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT 'follows' AS relation, target_account_id AS target FROM follows
+         WHERE follower_account_id = ${viewerId} AND kind = 'Accepted' AND target_account_id IN ${jsonValues(localIdsJson)}
          UNION ALL
          SELECT 'follows', actor_uri FROM outbound_follows
-         WHERE account_id = ?1 AND state = 'Accepted' AND actor_uri IN (SELECT value FROM json_each(?3))
+         WHERE account_id = ${viewerId} AND state = 'Accepted' AND actor_uri IN ${jsonValues(actorUrisJson)}
          UNION ALL
          SELECT 'followedBy', remote_actor_uri FROM remote_follows
-         WHERE target_account_id = ?1 AND follow_kind = 'Accepted'
-           AND remote_actor_uri IN (SELECT value FROM json_each(?3))`,
-      )
-      .bind(viewerId, jsonStringArray(localIds), jsonStringArray(actorUris))
-      .all();
+         WHERE target_account_id = ${viewerId} AND follow_kind = 'Accepted'
+           AND remote_actor_uri IN ${jsonValues(actorUrisJson)}`,
+    ).all();
     return parseRows(StandingRow, results);
   });
   const rows = read.isOk() ? read.value : [];

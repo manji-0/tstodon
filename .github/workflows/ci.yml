@@ -48,11 +48,14 @@ jobs:
       - name: Check (format, lint, types)
         run: vp check
 
-      - name: Check D1 result calls take no type argument
-        run: node scripts/check-d1-type-arguments.mjs
+      - name: Check that statements go through Drizzle and rows through Zod
+        run: node scripts/check-d1-access.mjs
 
       - name: Check destructive migrations carry Void's pragma
         run: node scripts/check-migrations.mjs
+
+      - name: Check the Drizzle schema against the migrations
+        run: node scripts/generate-db-schema.mjs --check
 
       # Mastodon's web frontend (packages/worker/src) on the workspace's
       # TypeScript and Vitest.

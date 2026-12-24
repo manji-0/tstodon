@@ -16,7 +16,7 @@ import { runD1, type RepositoryError } from "./d1";
 import { generateAccountKeys } from "./keys";
 import { newEntityId } from "./ids";
 import { findAccountByUsername, insertAccount, insertFirstAccount } from "./account-store";
-import { setAccountAuthUser } from "./generated/prisma/sql";
+import { setAccountAuthUser } from "./db/queries/accounts";
 import { registrationApprovalRequired } from "./runtime-config";
 import { runTyped } from "./typed-sql";
 

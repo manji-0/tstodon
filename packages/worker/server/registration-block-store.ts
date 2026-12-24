@@ -1,3 +1,7 @@
+import { sql } from "drizzle-orm";
+import { inJsonList, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { SensitiveValue } from "@tstodon/core";
 import { Hostname } from "@tstodon/domain";
 import { z } from "zod";
@@ -7,16 +11,18 @@ import { parseRows, runD1, type RepositoryError } from "./d1";
 import { idCursorFragment, type IdCursor } from "./id-cursor";
 import { newEntityId } from "./ids";
 import { queryTyped, runTyped } from "./typed-sql";
+import { emailDomainAccountHistory as emailDomainAccountHistorySql } from "./db/queries/accounts";
 import {
   deleteCanonicalEmailBlock as deleteCanonicalEmailBlockSql,
-  deleteEmailDomainBlock as deleteEmailDomainBlockSql,
-  emailDomainAccountHistory as emailDomainAccountHistorySql,
   findCanonicalEmailBlockById as findCanonicalEmailBlockByIdSql,
   findCanonicalEmailBlockByHash as findCanonicalEmailBlockByHashSql,
-  findEmailDomainBlockById as findEmailDomainBlockByIdSql,
   insertCanonicalEmailBlock as insertCanonicalEmailBlockSql,
+} from "./db/queries/canonical-email-blocks";
+import {
+  deleteEmailDomainBlock as deleteEmailDomainBlockSql,
+  findEmailDomainBlockById as findEmailDomainBlockByIdSql,
   insertEmailDomainBlock as insertEmailDomainBlockSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/email-domain-blocks";
 
 const IdCanonicalEmailHashCreatedAtRow = z.object({
   id: z.string(),
@@ -88,14 +94,12 @@ export const listCanonicalEmailBlocks = async (
   cursor: IdCursor = {},
 ): Promise<Result<ReadonlyArray<CanonicalEmailBlock>, RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT id, canonical_email_hash, created_at FROM canonical_email_blocks
-         WHERE 1 = 1 ${where} ${order} LIMIT ?`,
-      )
-      .bind(...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, canonical_email_hash, created_at FROM canonical_email_blocks
+         WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return parseRows(CanonicalEmailBlockRowSchema, results).map(canonicalFromRow);
   });
 
@@ -155,14 +159,12 @@ export const listEmailDomainBlocks = async (
   cursor: IdCursor = {},
 ): Promise<Result<ReadonlyArray<EmailDomainBlock>, RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT id, domain, created_at FROM email_domain_blocks
-         WHERE 1 = 1 ${where} ${order} LIMIT ?`,
-      )
-      .bind(...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, domain, created_at FROM email_domain_blocks
+         WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return parseRows(EmailDomainBlockRowSchema, results).map(domainFromRow);
   });
 
@@ -212,12 +214,14 @@ export const isRegistrationBlocked = async (
   // `EmailDomainBlock::Matcher#domains_with_variants`: the address's host and
   // each domain above it, in the ASCII form blocks are stored in.
   const blockedDomain = await runD1(async () => {
-    const { results } = await db
-      .prepare(
-        "SELECT id FROM email_domain_blocks WHERE domain IN (SELECT value FROM json_each(?)) LIMIT 1",
-      )
-      .bind(JSON.stringify(Hostname.variants(domain)))
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ id: t.emailDomainBlocks.id })
+        .from(t.emailDomainBlocks)
+        .where(inJsonList(t.emailDomainBlocks.domain, JSON.stringify(Hostname.variants(domain))))
+        .limit(1),
+    ).all();
     return parseRows(IdRow, results);
   });
   if (blockedDomain.isErr()) {

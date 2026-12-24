@@ -4,7 +4,8 @@ import { z } from "zod";
 import { ApiAdminPreviewCardProvider, ApiStatus, ApiTrendsLink } from "@tstodon/api";
 import { expectContract } from "../test/api-contract";
 import { authHeaders } from "../test/auth-fixture";
-import { PREVIEW_CARD_PROVIDERS_BY_DOMAIN_SQL } from "./preview-card-provider-store";
+import { queryPlan } from "../test/query-plan";
+import { previewCardProvidersByDomainSql } from "./preview-card-provider-store";
 import { handleScheduled } from "./scheduled-handler";
 
 /**
@@ -200,15 +201,11 @@ describe("admin trend publishers", () => {
   });
 
   it("seeks each candidate domain on the unique domain index", async () => {
-    const { results } = await env.DB.prepare(
-      `EXPLAIN QUERY PLAN ${PREVIEW_CARD_PROVIDERS_BY_DOMAIN_SQL}`,
-    )
-      .bind(JSON.stringify(["news.parent.example", "parent.example", "example"]))
-      .all();
-    const plan = z
-      .array(z.object({ detail: z.string() }))
-      .parse(results)
-      .map((row) => row.detail);
+    const plan = await queryPlan(
+      previewCardProvidersByDomainSql(
+        JSON.stringify(["news.parent.example", "parent.example", "example"]),
+      ),
+    );
     expect(plan).toContainEqual(
       "SEARCH preview_card_providers USING INDEX sqlite_autoindex_preview_card_providers_1 (domain=?)",
     );

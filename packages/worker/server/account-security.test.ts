@@ -5,7 +5,8 @@ import { browser, ORIGIN, postForm, postJson, read, signUp } from "../test/passk
 import { signedInAccount } from "../test/auth-fixture";
 import { findAccountByUsername } from "./account-store";
 import { listSessions } from "./account-security-store";
-import { ensureWebAccessToken, ensureWebApplication } from "./generated/prisma/sql";
+import { ensureWebAccessToken } from "./db/queries/oauth-access-tokens";
+import { ensureWebApplication } from "./db/queries/oauth-applications";
 import { issueAccessToken, registerOauthApplication, sha256Hex } from "./oauth-store";
 import { runTypedBatch } from "./typed-sql";
 

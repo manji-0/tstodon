@@ -13,12 +13,12 @@ import { suspendedDomains } from "./admin-domain-block-store";
 import { nowIso } from "./clock";
 import { type RepositoryError, runD1 } from "./d1";
 import { checkFederatedHost } from "./federated-fetch";
+import { markLocalProfileFieldVerified as markLocalProfileFieldVerifiedSql } from "./db/queries/account-profiles";
 import {
   listRemoteActorsDueLinkCheck as listRemoteActorsDueLinkCheckSql,
-  markLocalProfileFieldVerified as markLocalProfileFieldVerifiedSql,
   markRemoteActorLinksChecked as markRemoteActorLinksCheckedSql,
   markRemoteProfileFieldVerified as markRemoteProfileFieldVerifiedSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-actors";
 import { parseJsonColumn } from "./json-column";
 import { fetchGuarded } from "./link-card";
 import { measureJobPage } from "./metrics";

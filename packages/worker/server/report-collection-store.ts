@@ -1,6 +1,10 @@
+import { asc, sql } from "drizzle-orm";
+import { inJsonList, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
-import { jsonStringArray, parseRows, type RepositoryError, runD1, sqlInJsonEach } from "./d1";
+import { jsonStringArray, parseRows, type RepositoryError, runD1 } from "./d1";
 
 /** Record the collections a report names. */
 export const insertReportCollections = async (
@@ -11,13 +15,11 @@ export const insertReportCollections = async (
   collectionIds.length === 0
     ? ok(undefined)
     : runD1(async () => {
-        await db
-          .prepare(
-            `INSERT OR IGNORE INTO report_collections (report_id, collection_id)
-             SELECT ?, value FROM json_each(?)`,
-          )
-          .bind(reportId, jsonStringArray(collectionIds))
-          .run();
+        await d1PrepareTyped(
+          db,
+          sql`INSERT OR IGNORE INTO ${t.reportCollections} (report_id, collection_id)
+             SELECT ${reportId}, value FROM json_each(${jsonStringArray(collectionIds)})`,
+        ).run();
       });
 
 /** Each report's collection ids, by report id. */
@@ -28,13 +30,17 @@ export const reportCollectionIds = async (
   reportIds.length === 0
     ? ok(new Map())
     : runD1(async () => {
-        const { results } = await db
-          .prepare(
-            `SELECT report_id, collection_id FROM report_collections
-             WHERE report_id ${sqlInJsonEach()} ORDER BY collection_id`,
-          )
-          .bind(jsonStringArray(reportIds))
-          .all();
+        const { results } = await d1PrepareTyped(
+          db,
+          qb
+            .select({
+              report_id: t.reportCollections.reportId,
+              collection_id: t.reportCollections.collectionId,
+            })
+            .from(t.reportCollections)
+            .where(inJsonList(t.reportCollections.reportId, jsonStringArray(reportIds)))
+            .orderBy(asc(t.reportCollections.collectionId)),
+        ).all();
         const byReport = new Map<string, string[]>();
         for (const row of parseRows(
           z.object({ report_id: z.string(), collection_id: z.string() }),

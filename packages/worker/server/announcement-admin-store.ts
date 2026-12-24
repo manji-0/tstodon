@@ -10,7 +10,7 @@ import {
   listPublishedAnnouncements as listPublishedAnnouncementsSql,
   setAnnouncementPublished as setAnnouncementPublishedSql,
   updateAnnouncement as updateAnnouncementSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/announcements";
 import { newEntityId } from "./ids";
 import type { Announcement } from "./runtime-config";
 import { queryTyped, runTyped } from "./typed-sql";

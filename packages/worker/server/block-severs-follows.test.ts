@@ -1,5 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { z } from "zod";
 import { schemaResult } from "@tstodon/core";
 import { authHeaders, signedInAccount } from "../test/auth-fixture";
@@ -305,7 +306,7 @@ describe("a block whose follow severing fails", () => {
       get: (db, property) => {
         if (property === "prepare") {
           return (query: string) => {
-            if (/DELETE FROM follows/i.test(query)) {
+            if (/DELETE FROM follows/i.test(plainSql(query))) {
               throw new Error("D1 unavailable");
             }
             return db.prepare(query);

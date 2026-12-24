@@ -5,9 +5,9 @@ import {
   cancelAccountMove as cancelAccountMoveSql,
   claimAccountMove as claimAccountMoveSql,
   findAccountMove as findAccountMoveSql,
-  listAcceptedFollowsPage as listAcceptedFollowsPageSql,
   listAccountMovesByIdsJson as listAccountMovesByIdsJsonSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/account-moves";
+import { listAcceptedFollowsPage as listAcceptedFollowsPageSql } from "./db/queries/follows";
 import type { FollowOptions } from "./follow-store";
 import { parseJsonColumn } from "./json-column";
 import { CountedRow, queryTyped } from "./typed-sql";

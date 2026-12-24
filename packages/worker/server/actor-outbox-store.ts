@@ -1,8 +1,10 @@
 import type { StatusVisibilityParam } from "@tstodon/api/values";
+import { type SQL, sql } from "drizzle-orm";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
 import { type IdCursor, idCursorFragment } from "./id-cursor";
+import { d1PrepareTyped } from "./typed-sql";
 
 /** A stored `statuses.visibility`. */
 export type StoredVisibility = StatusVisibilityParam;
@@ -37,32 +39,26 @@ export const listOutboxStatusIds = async (
   limit: number,
 ): Promise<Result<string[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const branches = reader.visibilities.map((visibility) => ({
-      sql: `SELECT id FROM statuses WHERE account_id = ? AND visibility = ? ${where}`,
-      binds: [accountId, visibility, ...binds],
-    }));
+    const { where, order } = idCursorFragment(cursor);
+    const branches: SQL[] = reader.visibilities.map(
+      (visibility) =>
+        sql`SELECT id FROM statuses WHERE account_id = ${accountId} AND visibility = ${visibility} ${where}`,
+    );
     const mentioned = reader.mentioned;
     if (mentioned !== undefined && mentioned.visibilities.length > 0) {
-      const scoped = idCursorFragment(cursor, "s.id");
-      branches.push({
-        sql: `SELECT s.id AS id FROM status_remote_mentions m CROSS JOIN statuses s ON s.id = m.status_id
-              WHERE m.actor_uri = ? AND s.account_id = ?
-                AND s.visibility IN (SELECT value FROM json_each(?)) ${scoped.where}`,
-        binds: [
-          mentioned.actorUri,
-          accountId,
-          JSON.stringify(mentioned.visibilities),
-          ...scoped.binds,
-        ],
-      });
+      const scoped = idCursorFragment(cursor, sql`s.id`);
+      branches.push(
+        sql`SELECT s.id AS id FROM status_remote_mentions m CROSS JOIN statuses s ON s.id = m.status_id
+              WHERE m.actor_uri = ${mentioned.actorUri} AND s.account_id = ${accountId}
+                AND s.visibility IN (SELECT value FROM json_each(${JSON.stringify(mentioned.visibilities)})) ${scoped.where}`,
+      );
     }
     if (branches.length === 0) {
       return [];
     }
-    const { results } = await db
-      .prepare(`${branches.map((branch) => branch.sql).join(" UNION ALL ")} ${order} LIMIT ?`)
-      .bind(...branches.flatMap((branch) => branch.binds), limit)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`${sql.join(branches, sql` UNION ALL `)} ${order} LIMIT ${limit}`,
+    ).all();
     return parseRows(IdRow, results).map((row) => row.id);
   });

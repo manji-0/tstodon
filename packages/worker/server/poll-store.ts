@@ -1,33 +1,41 @@
+import { and, eq, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
 import { schemaResult, warmSchemas } from "@tstodon/core";
+import type { Statement } from "./db/builder";
 import { PollBallot, type VoteError } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
-import { jsonStringArray, type RepositoryError, runD1, runD1Batch, sqlInJsonEach } from "./d1";
+import { jsonStringArray, type RepositoryError, runD1, runD1Batch } from "./d1";
 import { newEntityId } from "./ids";
 import { parseJsonColumn } from "./json-column";
 import { foundRow, parseRows, type StoredRowInvalid } from "./d1";
-import { d1PrepareTyped, queryTyped, runTyped, type TypedSqlLike } from "./typed-sql";
+import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import {
   claimLocalPollExpiryNotice as claimLocalPollExpiryNoticeSql,
-  claimPollUpdate as claimPollUpdateSql,
+  insertPollVoteOrIgnore as insertPollVoteOrIgnoreSql,
+  listEndedLocalPollVoters as listEndedLocalPollVotersSql,
+  listPollVotesForAccount as listPollVotesForAccountSql,
+} from "./db/queries/poll-votes";
+import {
   findPollById as findPollByIdSql,
   findPollByStatusId as findPollByStatusIdSql,
+  claimPollUpdate as claimPollUpdateSql,
   findPollVoteTarget as findPollVoteTargetSql,
   insertPoll as insertPollSql,
-  insertPollVoteOrIgnore as insertPollVoteOrIgnoreSql,
-  insertRemotePollVoteOrIgnore as insertRemotePollVoteOrIgnoreSql,
-  listEndedLocalPollVoters as listEndedLocalPollVotersSql,
   listExpiredUnnotifiedPolls as listExpiredUnnotifiedPollsSql,
-  listPollVotesForAccount as listPollVotesForAccountSql,
-  listRemotePollVotesForActor as listRemotePollVotesForActorSql,
   markPollExpiryNotified as markPollExpiryNotifiedSql,
   releasePollUpdate as releasePollUpdateSql,
   replacePollOptions as replacePollOptionsSql,
   startPollUpdate as startPollUpdateSql,
   recountPollOptionIfActive as recountPollOptionIfActiveSql,
-  updateStatusPollId as updateStatusPollIdSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/polls";
+import {
+  insertRemotePollVoteOrIgnore as insertRemotePollVoteOrIgnoreSql,
+  listRemotePollVotesForActor as listRemotePollVotesForActorSql,
+} from "./db/queries/remote-poll-votes";
+import { updateStatusPollId as updateStatusPollIdSql } from "./db/queries/statuses";
 
 const OptionIndexRow = z.object({ option_index: z.number() });
 const NullableIdRow = z.object({ id: z.string().nullable() });
@@ -148,7 +156,7 @@ type PollRead = Result<PollRecord | undefined, RepositoryError | StoredRowInvali
 /** The poll of the first row of `typed`; `id` names a row whose shape does not parse. */
 const loadPoll = async (
   db: D1Database,
-  typed: TypedSqlLike,
+  typed: Statement,
   id: string,
   viewerId: string | undefined,
 ): Promise<PollRead> => {
@@ -209,8 +217,11 @@ export const replacePollQuestion = async (
 ): Promise<Result<void, RepositoryError>> =>
   (
     await runD1Batch(db, [
-      db.prepare("DELETE FROM poll_votes WHERE poll_id = ?").bind(input.pollId),
-      db.prepare("DELETE FROM remote_poll_votes WHERE poll_id = ?").bind(input.pollId),
+      d1PrepareTyped(db, qb.delete(t.pollVotes).where(eq(t.pollVotes.pollId, input.pollId))),
+      d1PrepareTyped(
+        db,
+        qb.delete(t.remotePollVotes).where(eq(t.remotePollVotes.pollId, input.pollId)),
+      ),
       d1PrepareTyped(
         db,
         replacePollOptionsSql(
@@ -221,7 +232,10 @@ export const replacePollQuestion = async (
           input.hideTotals ? 1 : 0,
         ),
       ),
-      db.prepare("UPDATE polls SET expiry_notified_at = NULL WHERE id = ?").bind(input.pollId),
+      d1PrepareTyped(
+        db,
+        qb.update(t.polls).set({ expiryNotifiedAt: null }).where(eq(t.polls.id, input.pollId)),
+      ),
     ])
   ).map(() => undefined);
 
@@ -235,14 +249,24 @@ export const renewPoll = async (
 ): Promise<Result<void, RepositoryError>> =>
   (
     await runD1Batch(db, [
-      db
-        .prepare(
-          "UPDATE polls SET expires_at = ?, hide_totals = ?, expiry_notified_at = NULL WHERE id = ?",
-        )
-        .bind(input.expiresAt, input.hideTotals ? 1 : 0, input.pollId),
-      db
-        .prepare("UPDATE poll_votes SET expiry_notified_at = NULL WHERE poll_id = ?")
-        .bind(input.pollId),
+      d1PrepareTyped(
+        db,
+        qb
+          .update(t.polls)
+          .set({
+            expiresAt: input.expiresAt,
+            hideTotals: input.hideTotals ? 1 : 0,
+            expiryNotifiedAt: null,
+          })
+          .where(eq(t.polls.id, input.pollId)),
+      ),
+      d1PrepareTyped(
+        db,
+        qb
+          .update(t.pollVotes)
+          .set({ expiryNotifiedAt: null })
+          .where(eq(t.pollVotes.pollId, input.pollId)),
+      ),
     ])
   ).map(() => undefined);
 
@@ -254,14 +278,16 @@ export const deletePoll = async (
   (
     await runD1Batch(db, [
       // By the poll's note: `statuses.poll_id` has no index.
-      db
-        .prepare(
-          "UPDATE statuses SET poll_id = NULL WHERE id IN (SELECT status_id FROM polls WHERE id = ?)",
-        )
-        .bind(pollId),
-      db.prepare("DELETE FROM poll_votes WHERE poll_id = ?").bind(pollId),
-      db.prepare("DELETE FROM remote_poll_votes WHERE poll_id = ?").bind(pollId),
-      db.prepare("DELETE FROM polls WHERE id = ?").bind(pollId),
+      d1PrepareTyped(
+        db,
+        qb
+          .update(t.statuses)
+          .set({ pollId: null })
+          .where(sql`${t.statuses.id} IN (SELECT status_id FROM polls WHERE id = ${pollId})`),
+      ),
+      d1PrepareTyped(db, qb.delete(t.pollVotes).where(eq(t.pollVotes.pollId, pollId))),
+      d1PrepareTyped(db, qb.delete(t.remotePollVotes).where(eq(t.remotePollVotes.pollId, pollId))),
+      d1PrepareTyped(db, qb.delete(t.polls).where(eq(t.polls.id, pollId))),
     ])
   ).map(() => undefined);
 
@@ -277,26 +303,30 @@ export const findPollsByStatusIds = async (
   const idsJson = jsonStringArray(unique);
   // The polls and the viewer's own votes on them in one round trip.
   const batched = await runD1Batch(db, [
-    db
-      .prepare(
-        `SELECT id, status_id, multiple, expires_at, options_json, hide_totals,
+    d1PrepareTyped(
+      db,
+      sql`SELECT id, status_id, multiple, expires_at, options_json, hide_totals,
            (SELECT COUNT(*) FROM (
-             SELECT account_id FROM poll_votes WHERE poll_id = polls.id
+             SELECT account_id FROM ${t.pollVotes} WHERE poll_id = polls.id
              UNION
-             SELECT actor_uri FROM remote_poll_votes WHERE poll_id = polls.id
+             SELECT actor_uri FROM ${t.remotePollVotes} WHERE poll_id = polls.id
            )) AS voters_count
-         FROM polls WHERE status_id ${sqlInJsonEach()}`,
-      )
-      .bind(idsJson),
+         FROM ${t.polls} WHERE status_id IN (SELECT value FROM json_each(${idsJson}))`,
+    ),
     ...(viewerId
       ? [
-          db
-            .prepare(
-              `SELECT poll_id, option_index FROM poll_votes
-               WHERE account_id = ?
-                 AND poll_id IN (SELECT id FROM polls WHERE status_id ${sqlInJsonEach()})`,
-            )
-            .bind(viewerId, idsJson),
+          d1PrepareTyped(
+            db,
+            qb
+              .select({ poll_id: t.pollVotes.pollId, option_index: t.pollVotes.optionIndex })
+              .from(t.pollVotes)
+              .where(
+                and(
+                  eq(t.pollVotes.accountId, viewerId),
+                  sql`${t.pollVotes.pollId} IN (SELECT id FROM polls WHERE status_id IN (SELECT value FROM json_each(${idsJson})))`,
+                ),
+              ),
+          ),
         ]
       : []),
   ]);

@@ -8,11 +8,11 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { parseLocalStatusId } from "./activitypub";
 import { readableRow, type RepositoryError, runD1, storedRowError } from "./d1";
+import { listRemoteThreadAncestors as listRemoteThreadAncestorsSql } from "./db/queries/remote-statuses";
 import {
   listLocalThreadAncestors as listLocalThreadAncestorsSql,
-  listRemoteThreadAncestors as listRemoteThreadAncestorsSql,
   listThreadDescendantIds as listThreadDescendantIdsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/statuses";
 import {
   findDeliveredRemoteStatus,
   findRemoteStatusesByIds,

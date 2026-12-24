@@ -13,6 +13,7 @@ import {
 import { type Context } from "hono";
 import { err, ok, type Result } from "neverthrow";
 import { StatusAuthors } from "../../account-presentation";
+import { afterResponse } from "../../after-response";
 import { nowInstant } from "../../clock";
 import { findAccountById } from "../../account-store";
 import {
@@ -63,7 +64,7 @@ import {
   unbookmarkStatus,
   unfavouriteStatus,
 } from "../../status-interaction-store";
-import { notifyAccount } from "../../notify";
+import { type JudgedNotification, judgeAhead, recordJudged } from "../../notify";
 import {
   countPinnedStatuses,
   isStatusPinned,
@@ -351,7 +352,10 @@ export const postV1StatusesByIdFavourite = async (
     return notFound(c);
   }
   const target = found.value;
-  const created = await favouriteStatus(c.env.DB, user.value.id, foundStatusTarget(target));
+  const [created, judged] = await Promise.all([
+    favouriteStatus(c.env.DB, user.value.id, foundStatusTarget(target)),
+    judgeForAuthor(c.env, user.value, target, "favourite"),
+  ]);
   if (created.isErr()) {
     return jsonRepositoryError(c, created.error.message);
   }
@@ -360,10 +364,29 @@ export const postV1StatusesByIdFavourite = async (
     answerTarget(c, identity.value, target, user.value.id),
     created.value === undefined
       ? undefined
-      : announceFavourite(c.env, identity.value, user.value, target, created.value),
+      : announceFavourite(c.env, identity.value, user.value, target, created.value, judged),
   ]);
   return answer;
 };
+
+/**
+ * What a local author hears of `account`'s favourite or boost of its status,
+ * decided beside storing it. Nothing for a remote author, or its own.
+ */
+const judgeForAuthor = async (
+  env: Env,
+  account: LocalAccount,
+  target: FoundStatus,
+  kind: "favourite" | "reblog",
+): Promise<JudgedNotification | undefined> =>
+  target.kind === "LocalStatus" && target.status.accountId !== account.id
+    ? judgeAhead(env, {
+        accountId: target.status.accountId,
+        fromAccountId: account.id,
+        kind,
+        statusId: target.status.id,
+      })
+    : undefined;
 
 /** Tell the author of `target` of the new favourite `favouriteId`: a notification, or a `Like`. */
 const announceFavourite = async (
@@ -372,6 +395,7 @@ const announceFavourite = async (
   account: LocalAccount,
   target: FoundStatus,
   favouriteId: string,
+  judged: JudgedNotification | undefined,
 ): Promise<void> => {
   if (target.kind === "RemoteStatus") {
     const liked = { uri: target.status.objectUri, authorUri: target.status.actorUri };
@@ -383,13 +407,8 @@ const announceFavourite = async (
     );
     return;
   }
-  if (target.status.accountId !== account.id) {
-    await notifyAccount(env, {
-      accountId: target.status.accountId,
-      fromAccountId: account.id,
-      kind: "favourite",
-      statusId: target.status.id,
-    });
+  if (judged) {
+    await recordJudged(env, judged);
   }
 };
 
@@ -486,7 +505,7 @@ const rebloggable = async (
   env: Env,
   target: FoundStatus,
   viewerId: string,
-  /** The status the viewer named, already found shown to it. */
+  /** The status the viewer named, whose own check the caller makes. */
   shownStatus: FoundStatus | undefined,
 ): Promise<Result<Visibility | undefined, RepositoryError>> => {
   if (target.kind === "LocalStatus" && target.status.kind !== "LocalNote") {
@@ -514,25 +533,31 @@ const publishBoost = async (
   objectRef: ActivityObjectRef,
   reblog: LocalReblog,
 ): Promise<Result<ApiStatusJSON, ApiRefusal>> => {
-  const inserted = await insertLocalReblog(env.DB, reblog);
+  const [inserted, judged] = await Promise.all([
+    insertLocalReblog(env.DB, reblog),
+    judgeForAuthor(env, booster, target, "reblog"),
+  ]);
   if (inserted.isErr()) {
     return err(ApiRefusal.repository(inserted.error.message));
   }
   // The answer only reads, so it renders while the boost is announced.
   const [document, announced] = await Promise.all([
     mastodonStatus(env, identity, reblog, booster.id, StatusAuthors.any),
-    announceBoost(env, identity, booster, target, objectRef, reblog),
+    announceBoost(env, identity, booster, objectRef, reblog, judged),
   ]);
   if (announced.isErr()) {
     return err(announced.error);
   }
-  if (document.isOk() && document.value) {
-    await publishToAccount(env, booster.id, { kind: "update", payload: document.value });
-  }
-  await startHomeFanOut(env, {
-    event: "update",
-    entryId: reblog.id,
-    author: { kind: "LocalAccount", accountId: booster.id },
+  // Stream events and fan-outs wait until the response is ready.
+  afterResponse("BoostFanOutFailed", async () => {
+    if (document.isOk() && document.value) {
+      await publishToAccount(env, booster.id, { kind: "update", payload: document.value });
+    }
+    await startHomeFanOut(env, {
+      event: "update",
+      entryId: reblog.id,
+      author: { kind: "LocalAccount", accountId: booster.id },
+    });
   });
   if (document.isErr()) {
     return err(ApiRefusal.repository(document.error.message));
@@ -545,24 +570,19 @@ const announceBoost = async (
   env: Env,
   identity: InstanceIdentity,
   booster: LocalAccount,
-  target: FoundStatus,
   objectRef: ActivityObjectRef,
   reblog: LocalReblog,
+  judged: JudgedNotification | undefined,
 ): Promise<Result<void, ApiRefusal>> => {
-  if (target.kind === "LocalStatus" && target.status.accountId !== booster.id) {
-    await notifyAccount(env, {
-      accountId: target.status.accountId,
-      fromAccountId: booster.id,
-      kind: "reblog",
-      statusId: target.status.id,
-    });
-  }
   const enqueued = await enqueueLocalActivity(
     env,
     booster,
     "Announce",
     announceActivity(identity, booster, reblog, objectRef),
-    { synchronizeFollowers: await synchronizesFollowers(env.DB, booster.id, reblog.visibility) },
+    {
+      synchronizeFollowers: await synchronizesFollowers(env.DB, booster.id, reblog.visibility),
+      ...(judged ? { after: recordJudged(env, judged) } : {}),
+    },
   );
   if (enqueued.isErr()) {
     return err(
@@ -593,7 +613,7 @@ export const postV1StatusesByIdReblog = async (
   if (body.isErr()) {
     return jsonValidationError(c);
   }
-  const found = await findShownStatusAnywhere(c.env, c.req.param("id") ?? "", user.value.id);
+  const found = await findStatusAnywhere(c.env.DB, c.req.param("id") ?? "");
   if (found.isErr()) {
     return jsonRepositoryError(c, found.error.message);
   }
@@ -602,21 +622,30 @@ export const postV1StatusesByIdReblog = async (
     return jsonRepositoryError(c, boosted.error.message);
   }
   const target = boosted.value;
-  const allowed = target
-    ? await rebloggable(c.env, target, user.value.id, found.value)
-    : ok(undefined);
+  if (!found.value || !target) {
+    return notFound(c);
+  }
+  const boostTarget = foundStatusTarget(target);
+  // Independent reads, judged below in the order the checks keep.
+  const [shown, allowed, existing, objectRef] = await Promise.all([
+    showsFoundStatus(c.env, found.value, user.value.id),
+    rebloggable(c.env, target, user.value.id, found.value),
+    findLocalReblog(c.env.DB, user.value.id, boostTarget),
+    activityObjectRef(c.env.DB, identity.value, target),
+  ]);
+  if (shown.isErr()) {
+    return jsonRepositoryError(c, shown.error.message);
+  }
+  if (!shown.value) {
+    return notFound(c);
+  }
   if (allowed.isErr()) {
     return jsonRepositoryError(c, allowed.error.message);
   }
   const origin = allowed.value;
-  if (!target || origin === undefined) {
+  if (origin === undefined) {
     return notFound(c);
   }
-  const boostTarget = foundStatusTarget(target);
-  const [existing, objectRef] = await Promise.all([
-    findLocalReblog(c.env.DB, user.value.id, boostTarget),
-    activityObjectRef(c.env.DB, identity.value, target),
-  ]);
   if (existing.isErr()) {
     return jsonRepositoryError(c, existing.error.message);
   }

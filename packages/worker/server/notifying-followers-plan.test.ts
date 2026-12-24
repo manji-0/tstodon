@@ -1,25 +1,17 @@
-import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
-import findNotifyingRemoteFollow from "../../../prisma/sql/findNotifyingRemoteFollow.sql?raw";
-import listNotifyingFollowers from "../../../prisma/sql/listNotifyingFollowers.sql?raw";
-import listNotifyingFollowersAmong from "../../../prisma/sql/listNotifyingFollowersAmong.sql?raw";
-import listNotifyingRemoteFollowers from "../../../prisma/sql/listNotifyingRemoteFollowers.sql?raw";
+import { queryPlan } from "../test/query-plan";
+import type { Statement } from "./db/builder";
+import { listNotifyingFollowers, listNotifyingFollowersAmong } from "./db/queries/follows";
+import {
+  findNotifyingRemoteFollow,
+  listNotifyingRemoteFollowers,
+} from "./db/queries/outbound-follows";
 
-const PlanRow = z.object({ detail: z.string() });
+/** The searches of `blocks` and `mutes` in the plan of `statement`. */
+const blockAndMuteSearches = async (statement: Statement): Promise<string[]> =>
+  (await queryPlan(statement)).filter((detail) => /^SEARCH (b|m) /.test(detail));
 
-/** The searches of `blocks` and `mutes` in the plan of the TypedSQL file `sql`. */
-const blockAndMuteSearches = async (sql: string): Promise<string[]> => {
-  const params = new Set(sql.match(/\$\d+/g) ?? []);
-  const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql.replace(/\$(\d+)/g, "?$1")}`)
-    .bind(...Array.from({ length: params.size }, (_, n) => (n === params.size - 1 ? 50 : "x")))
-    .all();
-  return z
-    .array(PlanRow)
-    .parse(results)
-    .map((row) => row.detail)
-    .filter((detail) => /^SEARCH (b|m) /.test(detail));
-};
+const page = listNotifyingFollowers("x", "x", "x", "x", "x", 50);
 
 // D1 keeps no `sqlite_stat1`, so SQLite would seek a block or mute of a
 // mentioned account by its target and read every account that blocks or
@@ -27,12 +19,12 @@ const blockAndMuteSearches = async (sql: string): Promise<string[]> => {
 // whose own blocks and mutes are few.
 describe("the notifying-follower queries' plans", () => {
   it.each([
-    ["listNotifyingFollowers", listNotifyingFollowers],
-    ["listNotifyingFollowersAmong", listNotifyingFollowersAmong],
-    ["listNotifyingRemoteFollowers", listNotifyingRemoteFollowers],
-    ["findNotifyingRemoteFollow", findNotifyingRemoteFollow],
-  ])("%s seeks blocks and mutes by the follower", async (_name, sql) => {
-    const searches = await blockAndMuteSearches(sql);
+    ["listNotifyingFollowers", page],
+    ["listNotifyingFollowersAmong", listNotifyingFollowersAmong("x", "x", "x", "x", "[]")],
+    ["listNotifyingRemoteFollowers", listNotifyingRemoteFollowers("x", "x", "x", "x", "x", 50)],
+    ["findNotifyingRemoteFollow", findNotifyingRemoteFollow("x", "x", "x", "x")],
+  ])("%s seeks blocks and mutes by the follower", async (_name, statement) => {
+    const searches = await blockAndMuteSearches(statement);
     expect(searches.length).toBeGreaterThan(0);
     for (const search of searches) {
       expect(search).toMatch(/\((blocker_account_id|account_id)=\?/);
@@ -45,16 +37,7 @@ describe("the notifying-follower queries' plans", () => {
 // order, not read and sort all of them.
 describe("the local notifying-follower page's plan", () => {
   it("seeks the author's follows from the page's follow id, in id order", async () => {
-    const params = new Set(listNotifyingFollowers.match(/\$\d+/g) ?? []);
-    const { results } = await env.DB.prepare(
-      `EXPLAIN QUERY PLAN ${listNotifyingFollowers.replace(/\$(\d+)/g, "?$1")}`,
-    )
-      .bind(...Array.from({ length: params.size }, (_, n) => (n === params.size - 1 ? 50 : "x")))
-      .all();
-    const plan = z
-      .array(PlanRow)
-      .parse(results)
-      .map((row) => row.detail);
+    const plan = await queryPlan(page);
     expect(plan).toContain(
       "SEARCH f USING INDEX idx_follows_target_id (target_account_id=? AND id>?)",
     );
@@ -66,16 +49,8 @@ describe("the local notifying-follower page's plan", () => {
 // follows must be sought by each one, not by scanning the author's.
 describe("the addressed notifying-follower query's plan", () => {
   it("seeks each addressed account's follow, reading no other follower", async () => {
-    const { results } = await env.DB.prepare(
-      `EXPLAIN QUERY PLAN ${listNotifyingFollowersAmong.replace(/\$(\d+)/g, "?$1")}`,
-    )
-      .bind("x", "x", "x", "x", "[]")
-      .all();
-    const follows = z
-      .array(PlanRow)
-      .parse(results)
-      .map((row) => row.detail)
-      .filter((detail) => / f( |$)/.test(detail));
+    const plan = await queryPlan(listNotifyingFollowersAmong("x", "x", "x", "x", "[]"));
+    const follows = plan.filter((detail) => / f( |$)/.test(detail));
     expect(follows).toHaveLength(1);
     expect(follows[0]).toMatch(/^SEARCH f USING INDEX \w+ \(follower_account_id=\? AND /);
   });

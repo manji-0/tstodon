@@ -1,3 +1,7 @@
+import { and, eq, isNotNull, lte, or, type SQL, sql } from "drizzle-orm";
+import { jsonValues, literal, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import {
   Quote,
   type QuotedTargetValue,
@@ -9,8 +13,8 @@ import {
 import type { Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
-import { jsonStringArray, parseRows, runD1, sqlInJsonEach, type RepositoryError } from "./d1";
-import { SUPPRESSED_ACCOUNT_IDS_SQL, SUPPRESSED_ACTOR_URIS_SQL } from "./block-mute-store";
+import { jsonStringArray, parseRows, runD1, type RepositoryError } from "./d1";
+import { suppressedAccountIds, suppressedActorUris } from "./block-mute-store";
 import { statusTargetColumns } from "./status-store";
 
 /** Who may quote a status, as Mastodon's `quote_approval_policy` names it. */
@@ -117,14 +121,13 @@ const stateColumns = (state: QuoteState): readonly [state: string, approvalUri: 
   }
 };
 
-/** The local and the remote ids among `targets`, as two {@link sqlInJsonEach} binds. */
+/** The local and the remote ids among `targets`, as two {@link jsonValues} arrays. */
 const targetIdBinds = (targets: ReadonlyArray<StatusTargetValue>): readonly [string, string] => [
   jsonStringArray(targets.filter((t) => t.kind === "LocalStatus").map((t) => t.statusId)),
   jsonStringArray(targets.filter((t) => t.kind === "RemoteStatus").map((t) => t.statusId)),
 ];
 
-const SELECT =
-  "id, status_id, remote_status_id, quoted_status_id, quoted_remote_status_id, quoted_uri, state, approval_uri, activity_uri, legacy, created_at";
+const SELECT = sql`id, status_id, remote_status_id, quoted_status_id, quoted_remote_status_id, quoted_uri, state, approval_uri, activity_uri, legacy, created_at`;
 
 /**
  * Record a quote. A remote note's `Create` and its author's `QuoteRequest`
@@ -139,12 +142,14 @@ export const insertStatusQuote = async (
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
     const [state, approvalUri] = stateColumns(quote.state);
-    await db
-      .prepare(
-        `INSERT INTO status_quotes (id, status_id, remote_status_id, quoted_status_id,
+    const [statusId, remoteStatusId] = statusTargetColumns(quote.quoting);
+    const [quotedStatusId, quotedRemoteStatusId, quotedUri] = quotedColumns(quote.quoted);
+    await d1PrepareTyped(
+      db,
+      sql`INSERT INTO status_quotes (id, status_id, remote_status_id, quoted_status_id,
            quoted_remote_status_id, quoted_uri, state, approval_uri, activity_uri, legacy,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (${quote.id}, ${statusId}, ${remoteStatusId}, ${quotedStatusId}, ${quotedRemoteStatusId}, ${quotedUri}, ${state}, ${approvalUri}, ${quote.activityUri ?? null}, ${quote.legacy ? 1 : 0}, ${quote.createdAt}, ${quote.createdAt})
          ON CONFLICT(remote_status_id) DO UPDATE SET state = excluded.state,
            approval_uri = excluded.approval_uri, legacy = excluded.legacy,
            updated_at = excluded.updated_at
@@ -152,19 +157,7 @@ export const insertStatusQuote = async (
            AND status_quotes.quoted_status_id IS excluded.quoted_status_id
            AND status_quotes.quoted_remote_status_id IS excluded.quoted_remote_status_id
            AND status_quotes.quoted_uri IS excluded.quoted_uri`,
-      )
-      .bind(
-        quote.id,
-        ...statusTargetColumns(quote.quoting),
-        ...quotedColumns(quote.quoted),
-        state,
-        approvalUri,
-        quote.activityUri ?? null,
-        quote.legacy ? 1 : 0,
-        quote.createdAt,
-        quote.createdAt,
-      )
-      .run();
+    ).run();
   });
 
 /**
@@ -178,22 +171,13 @@ export const saveQuoteState = async (
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
     const [state, approvalUri] = stateColumns(quote.state);
-    await db
-      .prepare(
-        `UPDATE status_quotes SET quoted_status_id = ?, quoted_remote_status_id = ?, quoted_uri = ?,
-           state = ?, approval_uri = ?, activity_uri = ?, legacy = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .bind(
-        ...quotedColumns(quote.quoted),
-        state,
-        approvalUri,
-        quote.activityUri ?? null,
-        quote.legacy ? 1 : 0,
-        nowIso(),
-        quote.id,
-      )
-      .run();
+    const [quotedStatusId, quotedRemoteStatusId, quotedUri] = quotedColumns(quote.quoted);
+    await d1PrepareTyped(
+      db,
+      sql`UPDATE status_quotes SET quoted_status_id = ${quotedStatusId}, quoted_remote_status_id = ${quotedRemoteStatusId}, quoted_uri = ${quotedUri},
+           state = ${state}, approval_uri = ${approvalUri}, activity_uri = ${quote.activityUri ?? null}, legacy = ${quote.legacy ? 1 : 0}, updated_at = ${nowIso()}
+         WHERE id = ${quote.id}`,
+    ).run();
   });
 
 /** Forget the quote a status makes, as when its author drops the quote in an edit. */
@@ -202,12 +186,11 @@ export const deleteQuoteByQuoting = async (
   target: StatusTargetValue,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `DELETE FROM status_quotes WHERE ${target.kind === "LocalStatus" ? "status_id" : "remote_status_id"} = ?`,
-      )
-      .bind(target.statusId)
-      .run();
+    const column = sql.raw(target.kind === "LocalStatus" ? "status_id" : "remote_status_id");
+    await d1PrepareTyped(
+      db,
+      sql`DELETE FROM status_quotes WHERE ${column} = ${target.statusId}`,
+    ).run();
   });
 
 /**
@@ -215,8 +198,9 @@ export const deleteQuoteByQuoting = async (
  * it seeks the partial indexes on the quoting columns, not the mostly-NULL
  * unique ones (migration 0016, `quote-plans.test.ts`).
  */
-export const QUOTES_BY_QUOTING_SQL = `SELECT ${SELECT} FROM status_quotes
-  WHERE status_id ${sqlInJsonEach()} OR remote_status_id ${sqlInJsonEach()}`;
+export const quotesByQuotingSql = (localIdsJson: string, remoteIdsJson: string): SQL =>
+  sql`SELECT ${SELECT} FROM status_quotes
+  WHERE status_id IN ${jsonValues(localIdsJson)} OR remote_status_id IN ${jsonValues(remoteIdsJson)}`;
 
 /** The quotes made by several quoting statuses, keyed by quoting status id. */
 export const findQuotesByQuoting = async (
@@ -227,10 +211,10 @@ export const findQuotesByQuoting = async (
     if (targets.length === 0) {
       return new Map<string, QuoteValue>();
     }
-    const { results } = await db
-      .prepare(QUOTES_BY_QUOTING_SQL)
-      .bind(...targetIdBinds(targets))
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      quotesByQuotingSql(...targetIdBinds(targets)),
+    ).all();
     return new Map(
       parseRows(QuoteDbRow, results)
         .flatMap(toQuote)
@@ -251,10 +235,10 @@ export const findQuoteById = async (
   id: string,
 ): Promise<Result<QuoteValue | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(`SELECT ${SELECT} FROM status_quotes WHERE id = ? LIMIT 1`)
-      .bind(id)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${SELECT} FROM status_quotes WHERE id = ${id} LIMIT 1`,
+    ).all();
     return parseRows(QuoteDbRow, results).flatMap(toQuote)[0];
   });
 
@@ -264,10 +248,10 @@ const findQuotesWhere = async (
   value: string,
 ): Promise<Result<QuoteValue[], RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(`SELECT ${SELECT} FROM status_quotes WHERE ${column} = ? ORDER BY id`)
-      .bind(value)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${SELECT} FROM status_quotes WHERE ${sql.raw(column)} = ${value} ORDER BY id`,
+    ).all();
     return parseRows(QuoteDbRow, results).flatMap(toQuote);
   });
 
@@ -313,38 +297,27 @@ export const listQuotePage = async (
     const viewer = viewerId ?? "";
     const now = nowIso();
     const bounds = [
-      ...(cursor.maxId ? [{ sql: "AND q.id < ?", bind: cursor.maxId }] : []),
-      ...(cursor.sinceId ? [{ sql: "AND q.id > ?", bind: cursor.sinceId }] : []),
+      ...(cursor.maxId ? [sql`AND q.id < ${cursor.maxId}`] : []),
+      ...(cursor.sinceId ? [sql`AND q.id > ${cursor.sinceId}`] : []),
     ];
-    const { results } = await db
-      .prepare(
-        `SELECT q.id AS quote_id, q.status_id, q.remote_status_id
+    const column = sql.raw(
+      quoted.kind === "LocalStatus" ? "quoted_status_id" : "quoted_remote_status_id",
+    );
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT q.id AS quote_id, q.status_id, q.remote_status_id
          FROM status_quotes AS q
          LEFT JOIN statuses AS s ON s.id = q.status_id
          LEFT JOIN remote_statuses AS r ON r.id = q.remote_status_id
-         WHERE q.${quoted.kind === "LocalStatus" ? "quoted_status_id" : "quoted_remote_status_id"} = ?
+         WHERE q.${column} = ${quoted.statusId}
            AND q.state = 'accepted'
            AND (s.id IS NOT NULL OR r.id IS NOT NULL)
-           AND COALESCE(s.account_id, '') NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
-           AND COALESCE(r.actor_uri, '') NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-           ${bounds.map((bound) => bound.sql).join(" ")}
+           AND COALESCE(s.account_id, '') NOT IN ${suppressedAccountIds(viewer, now)}
+           AND COALESCE(r.actor_uri, '') NOT IN ${suppressedActorUris(viewer, now)}
+           ${sql.join(bounds, sql` `)}
          ORDER BY COALESCE(q.status_id, q.remote_status_id) DESC, q.id DESC
-         LIMIT ?`,
-      )
-      .bind(
-        quoted.statusId,
-        viewer,
-        viewer,
-        viewer,
-        now,
-        viewer,
-        viewer,
-        viewer,
-        now,
-        ...bounds.map((bound) => bound.bind),
-        limit,
-      )
-      .all();
+         LIMIT ${limit}`,
+    ).all();
     return parseRows(QuotePageRow, results).flatMap((row) => {
       const target = StatusTarget.parse(targetOf(row.status_id, row.remote_status_id));
       return target.isOk() ? [{ quoteId: row.quote_id, quoting: target.value }] : [];
@@ -357,15 +330,16 @@ export const listAcceptedQuoteEdges = async (
   quoted: StatusTargetValue,
 ): Promise<Result<ReadonlyArray<{ statusId: string; accountId: string }>, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT q.status_id AS status_id, s.account_id AS account_id
+    const column = sql.raw(
+      quoted.kind === "LocalStatus" ? "quoted_status_id" : "quoted_remote_status_id",
+    );
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT q.status_id AS status_id, s.account_id AS account_id
          FROM status_quotes q JOIN statuses s ON s.id = q.status_id
-         WHERE q.${quoted.kind === "LocalStatus" ? "quoted_status_id" : "quoted_remote_status_id"} = ?
+         WHERE q.${column} = ${quoted.statusId}
            AND q.state = 'accepted'`,
-      )
-      .bind(quoted.statusId)
-      .all();
+    ).all();
     return parseRows(QuoteEdgeRow, results).map((row) => ({
       statusId: row.status_id,
       accountId: row.account_id,
@@ -378,10 +352,14 @@ export const findStatusQuotePolicy = async (
   statusId: string,
 ): Promise<Result<QuotePolicy | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare("SELECT policy FROM status_quote_policies WHERE status_id = ? LIMIT 1")
-      .bind(statusId)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ policy: t.statusQuotePolicies.policy })
+        .from(t.statusQuotePolicies)
+        .where(eq(t.statusQuotePolicies.statusId, statusId))
+        .limit(1),
+    ).all();
     const policy = parseRows(PolicyRow, results)[0]?.policy;
     return policy !== undefined && isQuotePolicy(policy) ? policy : undefined;
   });
@@ -395,13 +373,14 @@ export const findStatusQuotePolicies = async (
     if (statusIds.length === 0) {
       return new Map<string, QuotePolicy>();
     }
-    const { results } = await db
-      .prepare(
-        `SELECT status_id, policy FROM status_quote_policies
-         WHERE status_id IN (${statusIds.map(() => "?").join(", ")})`,
-      )
-      .bind(...statusIds)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT status_id, policy FROM status_quote_policies
+         WHERE status_id IN (${sql.join(
+           statusIds.map((id) => sql`${id}`),
+           sql`, `,
+         )})`,
+    ).all();
     return new Map(
       parseRows(StatusPolicyRow, results).flatMap(
         ({ status_id, policy }): [string, QuotePolicy][] =>
@@ -426,12 +405,16 @@ export const quotePolicyStatement = (
   statusId: string,
   policy: QuotePolicy,
 ): D1PreparedStatement =>
-  db
-    .prepare(
-      `INSERT INTO status_quote_policies (status_id, policy) VALUES (?, ?)
-       ON CONFLICT(status_id) DO UPDATE SET policy = excluded.policy`,
-    )
-    .bind(statusId, policy);
+  d1PrepareTyped(
+    db,
+    qb
+      .insert(t.statusQuotePolicies)
+      .values({ statusId: statusId, policy: policy })
+      .onConflictDoUpdate({
+        target: t.statusQuotePolicies.statusId,
+        set: { policy: sql`excluded.policy` },
+      }),
+  );
 
 const StaleRefreshRow = z.object({ id: z.string(), updated_at: z.string() });
 const ClaimedRow = z.object({ id: z.string() });
@@ -447,15 +430,21 @@ export const findStaleQuoteRefresh = async (
   staleBefore: string,
 ): Promise<Result<Readonly<{ id: string; updatedAt: string }> | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT id, updated_at FROM status_quotes
-         WHERE (status_id = ? OR remote_status_id = ?)
-           AND state = 'accepted' AND approval_uri IS NOT NULL AND updated_at <= ?
-         LIMIT 1`,
-      )
-      .bind(statusId, statusId, staleBefore)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ id: t.statusQuotes.id, updated_at: t.statusQuotes.updatedAt })
+        .from(t.statusQuotes)
+        .where(
+          and(
+            or(eq(t.statusQuotes.statusId, statusId), eq(t.statusQuotes.remoteStatusId, statusId)),
+            eq(t.statusQuotes.state, literal("accepted")),
+            isNotNull(t.statusQuotes.approvalUri),
+            lte(t.statusQuotes.updatedAt, staleBefore),
+          ),
+        )
+        .limit(1),
+    ).all();
     const row = parseRows(StaleRefreshRow, results)[0];
     return row && { id: row.id, updatedAt: row.updated_at };
   });
@@ -472,11 +461,13 @@ export const claimQuoteRefresh = async (
   claimedAt: string,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        "UPDATE status_quotes SET updated_at = ? WHERE id = ? AND updated_at = ? RETURNING id",
-      )
-      .bind(claimedAt, id, previous)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .update(t.statusQuotes)
+        .set({ updatedAt: claimedAt })
+        .where(and(eq(t.statusQuotes.id, id), eq(t.statusQuotes.updatedAt, previous)))
+        .returning({ id: t.statusQuotes.id }),
+    ).all();
     return parseRows(ClaimedRow, results).length > 0;
   });

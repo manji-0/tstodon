@@ -1,23 +1,11 @@
-import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
-import {
-  DELETE_EXPIRED_JSONLD_CONTEXTS_SQL,
-  FIND_JSONLD_CONTEXT_SQL,
-} from "./jsonld-remote-contexts";
-
-const details = async (statement: D1PreparedStatement): Promise<string[]> =>
-  z
-    .array(z.object({ detail: z.string() }))
-    .parse((await statement.all()).results)
-    .map((row) => row.detail);
+import { queryPlan } from "../test/query-plan";
+import { deleteExpiredJsonLdContextsSql, findJsonLdContextSql } from "./jsonld-remote-contexts";
 
 describe("the fetched JSON-LD context reads", () => {
   // A forward that names a context reads it by its URL, whatever else is kept.
   it("seeks a context by its URL", async () => {
-    const plan = await details(
-      env.DB.prepare(`EXPLAIN QUERY PLAN ${FIND_JSONLD_CONTEXT_SQL}`).bind("u", "t"),
-    );
+    const plan = await queryPlan(findJsonLdContextSql("u", "t"));
     expect(plan).toEqual([
       "SEARCH jsonld_contexts USING INDEX sqlite_autoindex_jsonld_contexts_1 (url=?)",
     ]);
@@ -25,9 +13,7 @@ describe("the fetched JSON-LD context reads", () => {
 
   // Storing a context forgets the expired ones by the index, not a scan.
   it("finds the expired contexts by when they were fetched", async () => {
-    const plan = await details(
-      env.DB.prepare(`EXPLAIN QUERY PLAN ${DELETE_EXPIRED_JSONLD_CONTEXTS_SQL}`).bind("t"),
-    );
+    const plan = await queryPlan(deleteExpiredJsonLdContextsSql("t"));
     expect(plan).toEqual([
       "SEARCH jsonld_contexts USING INDEX idx_jsonld_contexts_fetched_at (fetched_at<?)",
     ]);

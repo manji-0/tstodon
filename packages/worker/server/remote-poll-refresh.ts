@@ -9,7 +9,7 @@ import {
   claimRemotePollRefresh as claimRemotePollRefreshSql,
   findRemotePollFetchedAt as findRemotePollFetchedAtSql,
   releaseRemotePollRefresh as releaseRemotePollRefreshSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-statuses";
 import { instanceActorFetchSigner } from "./instance-actor";
 import { findRemoteActorByUri } from "./remote-actor-store";
 import { findRemoteStatusById } from "./remote-status-store";

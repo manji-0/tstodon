@@ -92,11 +92,11 @@ Put new state in `packages/domain` as a `z.discriminatedUnion("kind", ...)` plus
 
 Re-run `pnpm types:worker` after changing bindings or vars under `cloudflare` in `packages/worker/void.config.ts`. It runs `wrangler types` on that config and writes `packages/worker/worker-configuration.d.ts`. Secrets are declared in `packages/worker/app/env.ts`; the Worker reads them through its own schemas, not through `Env`.
 
-After editing `prisma/sql/*.sql` or applying D1 migrations, regenerate TypedSQL:
+After adding a D1 migration, apply it and regenerate the Drizzle schema:
 
 ```sh
 pnpm db:migrate:local
-pnpm prisma:generate
+pnpm db:schema
 ```
 
-See [Prisma TypedSQL conventions](../architecture/prisma-typedsql.md).
+See [Drizzle conventions](../architecture/drizzle-conventions.md).

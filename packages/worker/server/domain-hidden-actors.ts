@@ -1,7 +1,9 @@
+import { type SQL, sql } from "drizzle-orm";
+
 /**
  * SQL conditions for whether a viewer must not see statuses of the remote
  * actor a column names, so a timeline query leaves them out before its
- * `LIMIT`. Each takes the viewer id once (`''` for an anonymous viewer). A
+ * `LIMIT`. `viewerId` is `''` for an anonymous viewer. A
  * hostname without its port is matched, so a block on `peer.test` covers
  * `peer.test:8792` too. The viewer's own block and an instance rule both name
  * either the account domain (`remote_actors.host`) or the actor URI's host
@@ -15,13 +17,13 @@
  * An instance that blocks no domain skips them after one read.
  */
 const hiddenActorSql =
-  (severities: string, moderations: string) =>
-  (actorUri: string): string =>
-    `(
+  (severities: SQL, moderations: SQL) =>
+  (actorUri: SQL, viewerId: string): SQL =>
+    sql`(
   EXISTS (
     SELECT 1 FROM remote_actors hidden_actor
     CROSS JOIN account_domain_blocks hidden_domain
-      ON hidden_domain.account_id = ?
+      ON hidden_domain.account_id = ${viewerId}
         AND hidden_domain.domain IN (hidden_actor.host, hidden_actor.uri_host)
     WHERE hidden_actor.actor_uri = ${actorUri}
   )
@@ -34,9 +36,9 @@ const hiddenActorSql =
 
 /** On a domain the viewer blocks or the instance silences or suspends: public surfaces. */
 export const domainRestrictedActorSql = hiddenActorSql(
-  "'silence', 'suspend'",
-  "'Silenced', 'Suspended'",
+  sql`'silence', 'suspend'`,
+  sql`'Silenced', 'Suspended'`,
 );
 
 /** On a domain the viewer blocks or the instance suspends: followers still see silenced ones. */
-export const domainSuspendedActorSql = hiddenActorSql("'suspend'", "'Suspended'");
+export const domainSuspendedActorSql = hiddenActorSql(sql`'suspend'`, sql`'Suspended'`);

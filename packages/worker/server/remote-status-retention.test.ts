@@ -1,12 +1,13 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
+import { queryPlan } from "../test/query-plan";
 import { signedInAccount } from "../test/auth-fixture";
+import { pruneUnreferencedRemoteActors } from "./db/queries/remote-actors";
 import {
   listRemoteStatusRetentionSlice,
   pruneRemoteStatusRetentionSlice,
-  pruneUnreferencedRemoteActors,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-statuses";
 import {
   pruneStaleRemoteStatuses,
   REMOTE_STATUS_RETENTION_SLICE,
@@ -328,26 +329,15 @@ describe("remote status retention", () => {
   });
 
   it("walks each slice and every probe through an index", async () => {
-    const plan = async (typed: {
-      sql: string;
-      values: ReadonlyArray<unknown>;
-    }): Promise<string[]> => {
-      const sql = typed.sql.replace(/\$(\d+)/g, "?$1");
-      const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
-        .bind(...typed.values)
-        .all();
-      return z
-        .array(z.object({ detail: z.string() }))
-        .parse(results)
-        .map((row) => row.detail);
-    };
     const scans = (lines: ReadonlyArray<string>) =>
       lines.filter((line) => line.startsWith("SCAN") && !line.startsWith("SCAN json_each"));
-    const slice = await plan(listRemoteStatusRetentionSlice("", oldId(1), 1000));
+    const slice = await queryPlan(listRemoteStatusRetentionSlice("", oldId(1), 1000));
     expect(slice).toEqual([
       "SEARCH remote_statuses USING INDEX sqlite_autoindex_remote_statuses_1 (id>? AND id<?)",
     ]);
-    const statuses = await plan(pruneRemoteStatusRetentionSlice("", oldId(1), OLD, LOCAL_PREFIX));
+    const statuses = await queryPlan(
+      pruneRemoteStatusRetentionSlice("", oldId(1), OLD, LOCAL_PREFIX),
+    );
     expect(scans(statuses)).toEqual([]);
     // The delete's own range and 17 probes, then one seek per table its
     // foreign keys cascade to.
@@ -373,7 +363,7 @@ describe("remote status retention", () => {
     expect(statuses).toContain(
       "SEARCH f USING COVERING INDEX idx_outbound_follows_actor_id (actor_uri=?)",
     );
-    const actors = await plan(pruneUnreferencedRemoteActors("[]", OLD));
+    const actors = await queryPlan(pruneUnreferencedRemoteActors("[]", OLD));
     expect(scans(actors)).toEqual([]);
     // The candidates, 19 probes, and one seek per table its foreign keys
     // cascade to (13, `remote_featured_tags` and `remote_actor_keys` among them).

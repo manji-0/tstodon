@@ -1,12 +1,13 @@
 import type { LocalStatus as LocalStatusValue } from "@tstodon/domain";
+import { sql } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
 import { jsonStringArray, type RepositoryError, runD1 } from "./d1";
-import { SUPPRESSED_ACCOUNT_IDS_SQL } from "./block-mute-store";
-import { resolveDirectConversationRoots as resolveDirectConversationRootsSql } from "./generated/prisma/sql";
+import { suppressedAccountIds } from "./block-mute-store";
+import { resolveDirectConversationRoots as resolveDirectConversationRootsSql } from "./db/queries/statuses";
 import { CONTEXT_ANCESTOR_LIMIT, hydrateStatusRows, STATUS_PAGE_SELECT } from "./status-store";
-import { queryTyped } from "./typed-sql";
+import { d1PrepareTyped, queryTyped } from "./typed-sql";
 
 export const listDirectStatusesForAccount = async (
   db: D1Database,
@@ -15,47 +16,35 @@ export const listDirectStatusesForAccount = async (
   maxId: string | undefined,
 ): Promise<Result<LocalStatusValue[], RepositoryError>> =>
   runD1(async () => {
-    const now = nowIso();
-    const suppressedBinds = [accountId, accountId, accountId, now];
-    const ownBefore = maxId ? "AND id < ?" : "";
-    const mentionBefore = maxId ? "AND m.status_id < ?" : "";
-    const beforeBinds = maxId ? [maxId] : [];
+    const suppressed = suppressedAccountIds(accountId, nowIso());
+    const ownBefore = maxId ? sql`AND id < ${maxId}` : sql``;
+    const mentionBefore = maxId ? sql`AND m.status_id < ${maxId}` : sql``;
     // The page's ids merge the account's own direct notes and the notes that
     // mention it, not silently (a quote's quoted author is no participant,
     // as Mastodon's `participants_from_status` reads `active_mentions`), each
     // read in id order, so a page stops after `limit` ids
     // instead of walking every direct note on the instance.
-    const { results } = await db
-      .prepare(
-        `SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
            SELECT id FROM statuses
-           WHERE kind = 'LocalNote' AND visibility = 'direct' AND account_id = ?
-             AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
+           WHERE kind = 'LocalNote' AND visibility = 'direct' AND account_id = ${accountId}
+             AND account_id NOT IN ${suppressed}
              ${ownBefore}
            UNION
            SELECT m.status_id FROM status_mentions m CROSS JOIN statuses s ON s.id = m.status_id
-           WHERE m.account_id = ? AND m.silent = 0
+           WHERE m.account_id = ${accountId} AND m.silent = 0
              AND s.kind = 'LocalNote' AND s.visibility = 'direct'
-             AND s.account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
+             AND s.account_id NOT IN ${suppressed}
              AND NOT EXISTS (
                SELECT 1 FROM withheld_conversation_statuses w
                WHERE w.account_id = m.account_id AND w.status_id = m.status_id
              )
              ${mentionBefore}
-           ORDER BY 1 DESC LIMIT ?
+           ORDER BY 1 DESC LIMIT ${limit}
          )
          ORDER BY id DESC`,
-      )
-      .bind(
-        accountId,
-        ...suppressedBinds,
-        ...beforeBinds,
-        accountId,
-        ...suppressedBinds,
-        ...beforeBinds,
-        limit,
-      )
-      .all();
+    ).all();
     return hydrateStatusRows(db, results ?? []);
   });
 

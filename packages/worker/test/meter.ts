@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { env } from "cloudflare:test";
 import { noiseSql } from "./noise-sql";
+import { plainSql } from "./sql-text";
 
 /**
  * Meters what Worker code costs on Cloudflare's billed meters, from inside
@@ -118,7 +119,7 @@ const sqlOf = (statement: unknown): string => {
     typeof statement === "object" && statement !== null
       ? Reflect.get(statement, "statement")
       : undefined;
-  return typeof text === "string" ? text.replace(/\s+/g, " ").slice(0, 140) : "?";
+  return typeof text === "string" ? plainSql(text).slice(0, 140) : "?";
 };
 
 const fullStatement = (statement: unknown): Pick<StatementRows, "sql" | "params"> => {

@@ -12,28 +12,28 @@
 
 <!-- constrained-by ./tstodon-architecture.md#cloudflare-mapping -->
 
-tstodon persists Mastodon-compatible relational state in Cloudflare D1. D1 is SQLite with a single-primary writer, a hard **100** bound-parameter limit per statement, and `db.batch` as the only practical multi-statement transaction. This document is the long-form design for how Worker stores must write: which helpers to call, how TypedSQL fits, how accepted ADRs constrain membership and schema ownership, and which in-tree store patterns are the reference implementations.
+tstodon persists Mastodon-compatible relational state in Cloudflare D1. D1 is SQLite with a single-primary writer, a hard **100** bound-parameter limit per statement, and `db.batch` as the only practical multi-statement transaction. This document is the long-form design for how Worker stores must write: which helpers to call, how Drizzle fits, how accepted ADRs constrain membership and schema ownership, and which in-tree store patterns are the reference implementations.
 
 The short checklist remains [`./d1-writes.md`](./d1-writes.md). This design **supersedes that file as the authoritative long-form rationale** while leaving the checklist as the day-to-day review surface (see [Relationship to `d1-writes.md`](#relationship-to-d1-writesmd)). Companion capacity analysis: [`./d1-heavy-scenarios.md`](./d1-heavy-scenarios.md).
 
 ## Background & Motivation
 
 <!-- constrained-by ./adr-json-each-membership.md -->
-<!-- constrained-by ./adr-typedsql-d1-execution.md -->
+<!-- constrained-by ./adr-drizzle-d1-execution.md -->
 
 ### Current state
 
 Worker persistence already clusters around a small helper surface:
 
-| Helper                                       | File                                  | Role                                                       |
-| -------------------------------------------- | ------------------------------------- | ---------------------------------------------------------- |
-| `runD1`                                      | `packages/worker/server/d1.ts`        | Catch D1 failures → `Result<…, RepositoryError>`           |
-| `runD1Batch`                                 | same                                  | One `db.batch` round-trip / SQL transaction                |
-| `runD1BatchChunked`                          | same                                  | Chunk large statement lists at `D1_BATCH_CHUNK_SIZE` (100) |
-| `sqlInJsonEach` / `jsonStringArray`          | same                                  | O(1)-bind membership (`json_each(?)`)                      |
-| `d1PrepareTyped` / `queryTyped` / `runTyped` | `packages/worker/server/typed-sql.ts` | Execute Prisma TypedSQL via D1 (`$N` → `?`)                |
+| Helper                                       | File                                   | Role                                                       |
+| -------------------------------------------- | -------------------------------------- | ---------------------------------------------------------- |
+| `runD1`                                      | `packages/worker/server/d1.ts`         | Catch D1 failures → `Result<…, RepositoryError>`           |
+| `runD1Batch`                                 | same                                   | One `db.batch` round-trip / SQL transaction                |
+| `runD1BatchChunked`                          | same                                   | Chunk large statement lists at `D1_BATCH_CHUNK_SIZE` (100) |
+| `inJsonList` / `jsonValues`                  | `packages/worker/server/db/builder.ts` | O(1)-bind membership (`json_each(?)`)                      |
+| `d1PrepareTyped` / `queryTyped` / `runTyped` | `packages/worker/server/typed-sql.ts`  | Run a Drizzle statement on D1                              |
 
-Fixed-shape SQL lives under repo-root `prisma/sql/*.sql`, is generated into `packages/worker/server/generated/prisma/sql/`, and is executed only through the TypedSQL helpers. Shape-varying timeline/search/context SQL stays on `db.prepare` ([ADR: variable timeline SQL](./adr-variable-timeline-sql.md)).
+Drizzle builds every statement: named ones in `packages/worker/server/db/queries/`, the rest beside the store that uses them. They run only through these helpers ([conventions](./drizzle-conventions.md)).
 
 ### Pain points this design addresses
 
@@ -47,15 +47,14 @@ Fixed-shape SQL lives under repo-root `prisma/sql/*.sql`, is generated into `pac
 ### Goals
 
 - Make multi-statement write rules explicit enough that store PRs can be reviewed against concrete helpers and examples.
-- Keep TypedSQL as codegen-only with D1 execution; keep Wrangler migrations as schema SoT.
+- Keep Drizzle to building SQL, with D1 execution in the helpers; keep Wrangler migrations as schema SoT.
 - Preserve the short `d1-writes.md` checklist while giving agents and humans the long-form design here.
 - Document reference write patterns already in tree (mentions, status+media, outbox+delivery, poll votes, markers, list members, favourites/bookmarks).
 - Call out route-level composition gaps that store-level rules alone do not fix.
 
 ### Non-Goals
 
-- Introducing a runtime `PrismaClient` / `@prisma/adapter-d1` request path.
-- Moving shape-varying timeline SQL into TypedSQL files.
+- Running statements through Drizzle's own D1 driver.
 - Claiming Twitter-scale write throughput on a single D1 primary (see companion Doc B).
 - Replacing Queues / Workflows / Durable Objects for fan-out and streaming.
 
@@ -73,15 +72,14 @@ Fixed-shape SQL lives under repo-root `prisma/sql/*.sql`, is generated into `pac
 ## Relationship to accepted ADRs
 
 <!-- constrained-by ./adr-json-each-membership.md -->
-<!-- constrained-by ./adr-typedsql-d1-execution.md -->
+<!-- constrained-by ./adr-drizzle-d1-execution.md -->
 <!-- constrained-by ./adr-wrangler-migrations-sot.md -->
-<!-- constrained-by ./adr-variable-timeline-sql.md -->
 
 ```mermaid
 flowchart TB
   subgraph writes [Write path]
     Store[Store function]
-    Typed[prisma/sql TypedSQL factory]
+    Typed[Drizzle statement]
     Prep[d1PrepareTyped]
     Batch[runD1Batch / runD1BatchChunked]
     D1[(D1)]
@@ -90,33 +88,29 @@ flowchart TB
   end
 
   subgraph membership [Variable membership]
-    JsonEach[sqlInJsonEach + jsonStringArray]
-    JsonEach --> Prep
-    JsonEach --> Prepare[db.prepare branches]
+    JsonEach[inJsonList / jsonValues]
+    JsonEach --> Typed
   end
 
   subgraph schema [Schema SoT]
     Mig[app/db/migrations/*.sql via Wrangler]
-    Pull[prisma:pull / prisma:generate]
+    Pull[pnpm db:schema]
     Mig --> Pull --> Typed
   end
 
   ADR1[adr-json-each-membership]
-  ADR2[adr-typedsql-d1-execution]
+  ADR2[adr-drizzle-d1-execution]
   ADR3[adr-wrangler-migrations-sot]
-  ADR4[adr-variable-timeline-sql]
   ADR1 -.-> JsonEach
   ADR2 -.-> Prep
   ADR3 -.-> Mig
-  ADR4 -.-> Prepare
 ```
 
-| ADR                                                                | Constraint on writes                                                                                         |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| [adr-json-each-membership.md](./adr-json-each-membership.md)       | Variable-length id/username sets bind via `json_each(?)`, never growing `IN (?,?,…)`                         |
-| [adr-typedsql-d1-execution.md](./adr-typedsql-d1-execution.md)     | Generate with Prisma; execute only via `queryTyped` / `runTyped` / `d1PrepareTyped`; no runtime PrismaClient |
-| [adr-wrangler-migrations-sot.md](./adr-wrangler-migrations-sot.md) | Author/apply schema only through Wrangler `packages/worker/app/db/migrations/`; regenerate TypedSQL after    |
-| [adr-variable-timeline-sql.md](./adr-variable-timeline-sql.md)     | Shape-varying timeline/search/context SQL stays on `db.prepare`; still must not grow bind lists              |
+| ADR                                                                | Constraint on writes                                                                                   |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| [adr-json-each-membership.md](./adr-json-each-membership.md)       | Variable-length id/username sets bind via `json_each(?)`, never growing `IN (?,?,…)`                   |
+| [adr-drizzle-d1-execution.md](./adr-drizzle-d1-execution.md)       | Drizzle builds the SQL; run it only via `queryTyped` / `runTyped` / `d1PrepareTyped`                   |
+| [adr-wrangler-migrations-sot.md](./adr-wrangler-migrations-sot.md) | Author/apply schema only through Wrangler `packages/worker/app/db/migrations/`; `pnpm db:schema` after |
 
 ## Proposed Design
 
@@ -124,7 +118,7 @@ flowchart TB
 
 | Constraint               | Value / behavior                                                              | Implication                                                       |
 | ------------------------ | ----------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Bound parameters         | Max **100** per statement (`D1_MAX_BOUND_PARAMETERS`)                         | Membership via `json_each`; fixed-arity TypedSQL stays small      |
+| Bound parameters         | Max **100** per statement (`D1_MAX_BOUND_PARAMETERS`)                         | Membership via `json_each`; fixed statements stay small           |
 | Batch chunk soft cap     | `D1_BATCH_CHUNK_SIZE = 100`                                                   | Homogeneous N-row inserts use `runD1BatchChunked`                 |
 | Writer model             | Single primary; statements in a batch run sequentially in one SQL transaction | Prefer batch over `Promise.all` of writes                         |
 | Interactive transactions | None                                                                          | Prefer UPSERT / `INSERT OR IGNORE` / conditional `UPDATE … WHERE` |
@@ -160,25 +154,27 @@ export const runD1BatchChunked = async (
 
 Chunks are sequential (`await` per chunk). Partial success across chunks is possible if a later chunk fails — callers that need all-or-nothing across >100 statements must either keep N ≤ chunk size or accept chunk boundaries (list membership today accepts chunk boundaries because each row is independently idempotent via `INSERT OR IGNORE` / delete-by-key).
 
-**TypedSQL → D1**
+**Drizzle → D1**
 
 ```ts
 // packages/worker/server/typed-sql.ts
 export const d1PrepareTyped = (
   db: D1Database,
-  typed: { readonly sql: string; readonly values: ReadonlyArray<unknown> },
-): D1PreparedStatement =>
-  db.prepare(typed.sql.replace(/\$\d+/g, "?")).bind(...(typed.values as unknown[]));
+  statement: Statement,
+): D1PreparedStatement => {
+  const { sql, params } = compileStatement(statement);
+  return db.prepare(sql).bind(...params);
+};
 
-export const queryTyped = async <Row>(db, typed, schema: z.ZodType<Row>): Promise<Row[]>
-export const runTyped = async (db, typed): Promise<D1Result>
+export const queryTyped = async <Row>(db, statement, schema: z.ZodType<Row>): Promise<Row[]>
+export const runTyped = async (db, statement): Promise<D1Result>
 ```
 
 Rules for callers:
 
-1. Fixed-shape single statements → TypedSQL file + `runTyped` / `queryTyped`. `queryTyped` parses each row with its schema (a module-level constant, so `schemaResult` compiles it once) and leaves out a row that does not match; `CountedRow` serves a RETURNING query whose rows are only counted.
+1. Single statements → a Drizzle statement + `runTyped` / `queryTyped`. `queryTyped` parses each row with its schema (a module-level constant, so `schemaResult` compiles it once) and leaves out a row that does not match; `CountedRow` serves a RETURNING query whose rows are only counted.
 2. Fixed-shape multi-statement writes → `d1PrepareTyped` × N + `runD1Batch` / `runD1BatchChunked`.
-3. Shape-varying SQL → `db.prepare` with fixed bind positions per branch; membership still uses `sqlInJsonEach`.
+3. Shape-varying SQL → a `sql` template built from `SQL` fragments, each holding its own values; membership still uses `jsonValues`.
 
 ### Write rules (normative)
 
@@ -187,7 +183,7 @@ Rules for callers:
 3. **UPSERT over read-then-write** when app logic allows — `INSERT OR IGNORE`, `ON CONFLICT DO UPDATE`, or conditional `UPDATE … WHERE` with `meta.changes` inspection.
 4. **Side effects outside the SQL batch (per store helper)** — `publishToAccount`, queue sends, Workflow creates, and outbound `fetch` must not run inside `runD1Batch`. **Scope:** this rule is normative for each store helper’s batch. Route-level sagas that compose multiple helpers + side effects are a separate ordering problem; the Create status path today does **not** yet satisfy end-to-end “all SQL before all side effects” (see [Status publish composition](#status-publish-composition-route-level-gap)).
 5. **Chunk at 100** for large homogeneous statement lists; keep per-statement binds ≪ 100. Patterns that usually stay small (e.g. mentions) may use non-chunked `runD1Batch` only while `statementCount ≤ D1_BATCH_CHUNK_SIZE`; otherwise use `runD1BatchChunked` or an API cap.
-6. **Variable membership** always via `sqlInJsonEach()` + `jsonStringArray(...)`.
+6. **Variable membership** always via `inJsonList` / `jsonValues` + `jsonStringArray(...)`.
 
 ```mermaid
 sequenceDiagram
@@ -225,7 +221,7 @@ sequenceDiagram
 
 `insertLocalNote` in `packages/worker/server/status-store.ts`:
 
-- `insertLocalNote` TypedSQL + one `attachMediaToStatus` per `mediaIds` entry
+- `insertLocalNote` + one `attachMediaToStatus` per `mediaIds` entry
 - `runD1Batch` so the note never lands without its media links (or neither lands)
 - Media count is API-bounded in practice; if that bound ever exceeds ~99 attachments, chunk or reject.
 
@@ -240,7 +236,7 @@ sequenceDiagram
 
 ### 4. Poll create and poll votes
 
-**Create** (`insertPoll` in `poll-store.ts`): `insertPoll` TypedSQL + `updateStatusPollId` in one batch (paired write).
+**Create** (`insertPoll` in `poll-store.ts`): the `insertPoll` statement + `updateStatusPollId` in one batch (paired write).
 
 **Vote** (`votePoll`):
 
@@ -252,7 +248,7 @@ This is the canonical “conditional UPDATE as optimistic concurrency” pattern
 
 ### 5. Markers — UPSERT batch
 
-`upsertMarkers` in `marker-store.ts` + `prisma/sql/upsertMarker.sql`:
+`upsertMarkers` in `marker-store.ts` + `upsertMarker` in `db/queries/markers.ts`:
 
 ```sql
 INSERT INTO markers (...) VALUES (...)
@@ -266,7 +262,7 @@ Patches (at most home + notifications) are prepared with `d1PrepareTyped` and co
 
 ### 6. Favourites / bookmarks — single-statement OR IGNORE
 
-`favouriteStatus` / `bookmarkStatus` in `status-interaction-store.ts` run TypedSQL `insertFavouriteOrIgnore` / `insertBookmarkOrIgnore` (`INSERT OR IGNORE` on `(account_id, status_id)`). Same UPSERT-over-read-then-write pattern as markers/outbox targets; no multi-statement batch required.
+`favouriteStatus` / `bookmarkStatus` in `status-interaction-store.ts` run `insertFavouriteOrIgnore` / `insertBookmarkOrIgnore` (`INSERT OR IGNORE` on `(account_id, status_id)`). Same UPSERT-over-read-then-write pattern as markers/outbox targets; no multi-statement batch required.
 
 ### 7. List membership — chunked homogeneous writes
 
@@ -301,13 +297,13 @@ Do not read store-level batch examples as evidence that Create already complies 
 
 No new public Worker HTTP APIs. Internal conventions only:
 
-| Keep                                    | Avoid                                           |
-| --------------------------------------- | ----------------------------------------------- |
-| `runD1Batch` / `runD1BatchChunked`      | Sequential write loops; `Promise.all` of writes |
-| `d1PrepareTyped` + TypedSQL             | Runtime `PrismaClient` / model CRUD             |
-| `sqlInJsonEach` + `jsonStringArray`     | Growing `IN (?,?,…)` placeholder maps           |
-| UPSERT / OR IGNORE / conditional UPDATE | SELECT-then-INSERT when conflict keys exist     |
-| Side effects after helper `ok`          | Mixing HTTP/queue/stream into the SQL batch     |
+| Keep                                    | Avoid                                            |
+| --------------------------------------- | ------------------------------------------------ |
+| `runD1Batch` / `runD1BatchChunked`      | Sequential write loops; `Promise.all` of writes  |
+| `d1PrepareTyped` + Drizzle statement    | Drizzle's D1 driver, `void/db`, `db.transaction` |
+| `jsonValues` + `jsonStringArray`        | Growing `IN (?,?,…)` placeholder maps            |
+| UPSERT / OR IGNORE / conditional UPDATE | SELECT-then-INSERT when conflict keys exist      |
+| Side effects after helper `ok`          | Mixing HTTP/queue/stream into the SQL batch      |
 
 **Planned helper:** `runTypedBatch(db, typed[])` wrapping `d1PrepareTyped` + `runD1Batch` (Doc A PR4). Land soon; may ship with or after ExpandFollowers target batching (PR3). PR3 does **not** hard-depend on PR4.
 
@@ -317,13 +313,13 @@ None required for the write strategy itself. Schema continues to land via Wrangl
 
 ## Alternatives Considered
 
-### Alternative 1 — Runtime PrismaClient + `$queryRawTyped`
+### Alternative 1 — An ORM's own D1 driver
 
-| Pros                     | Cons                                                                                |
-| ------------------------ | ----------------------------------------------------------------------------------- |
-| “Official” TypedSQL path | `$1` vs `?` footguns on D1; large WASM bundle; no real multi-statement transactions |
+| Pros                          | Cons                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------- |
+| The library's documented path | Its reads bypass `read-batching.ts`; no real multi-statement transactions |
 
-**Rejected** — already decided in adr-typedsql-d1-execution; this design inherits that decision.
+**Rejected** — already decided in adr-drizzle-d1-execution; this design inherits that decision.
 
 ### Alternative 2 — Always sequential `await runTyped` for simplicity
 
@@ -353,7 +349,7 @@ None required for the write strategy itself. Schema continues to land via Wrangl
 
 | Topic               | Notes                                                                                                                                          |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| SQL injection       | Parameterized `prepare`/`bind` only; TypedSQL factories and `db.prepare` branches must not string-concatenate user text into SQL               |
+| SQL injection       | Parameterized `prepare`/`bind` only; no statement may string-concatenate user text into SQL                                                    |
 | `json_each` payload | `jsonStringArray` JSON-encodes values; still treat contents as data, not identifiers for dynamic SQL                                           |
 | Batch atomicity     | Failed batches roll back SQL; ensure authz checks happen **before** building statements so unauthorized callers never enqueue side effects     |
 | Route saga ordering | Authz-before-write is necessary but not sufficient when notify runs before related rows exist (Create mentions)                                |
@@ -389,19 +385,18 @@ No further open questions in this document; capacity SLOs remain in Doc B.
 
 - [`./d1-writes.md`](./d1-writes.md) — short checklist (long-form rationale superseded by this doc)
 - [`./d1-heavy-scenarios.md`](./d1-heavy-scenarios.md) — companion capacity / heavy-path design
-- [`./prisma-typedsql.md`](./prisma-typedsql.md)
+- [`./drizzle-conventions.md`](./drizzle-conventions.md)
 - [`./adr-json-each-membership.md`](./adr-json-each-membership.md)
-- [`./adr-typedsql-d1-execution.md`](./adr-typedsql-d1-execution.md)
+- [`./adr-drizzle-d1-execution.md`](./adr-drizzle-d1-execution.md)
 - [`./adr-wrangler-migrations-sot.md`](./adr-wrangler-migrations-sot.md)
-- [`./adr-variable-timeline-sql.md`](./adr-variable-timeline-sql.md)
 - [`./tstodon-architecture.md`](./tstodon-architecture.md)
 - Code: `packages/worker/server/d1.ts`, `typed-sql.ts`, `mention-store.ts`, `status-store.ts`, `outbox-store.ts`, `poll-store.ts`, `marker-store.ts`, `list-store.ts`, `status-interaction-store.ts`, `delivery.ts`, `routes/statuses/`
 
 ## Key Decisions
 
 1. **`db.batch` is the write transaction** — multi-statement domain writes use `runD1Batch` / `runD1BatchChunked`; D1 has no interactive transactions.
-2. **TypedSQL is codegen-only; D1 helpers execute** — inherits adr-typedsql-d1-execution; stores must not grow a PrismaClient path.
-3. **UPSERT / conditional UPDATE beat read-then-write** — markers, outbox targets, poll expiry races; also favourites/bookmarks via store APIs `favouriteStatus` / `bookmarkStatus` (`status-interaction-store.ts`) backing onto TypedSQL `insertFavouriteOrIgnore` / `insertBookmarkOrIgnore`.
+2. **Drizzle builds; D1 helpers execute** — inherits adr-drizzle-d1-execution; stores must not use Drizzle's D1 driver.
+3. **UPSERT / conditional UPDATE beat read-then-write** — markers, outbox targets, poll expiry races; also favourites/bookmarks via store APIs `favouriteStatus` / `bookmarkStatus` (`status-interaction-store.ts`) backing onto `insertFavouriteOrIgnore` / `insertBookmarkOrIgnore`.
 4. **Side effects stay outside each SQL batch; route sagas need their own ordering** — store helpers must not mix HTTP/queue/stream into `runD1Batch`; Create path composition is a tracked gap, not claimed compliant.
 5. **This design is the long-form SoT; `d1-writes.md` remains the short checklist** — explicit supersede relationship; checklist will be `constrained-by` this file after publish.
 6. **Variable membership is orthogonal but mandatory** — json_each ADR applies to any write or read that filters by id sets.

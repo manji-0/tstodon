@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { LocalFollow, type NotifyingFollower } from "@tstodon/domain";
 import type { Result } from "neverthrow";
 import { z } from "zod";
@@ -8,7 +9,7 @@ import { type IdCursor, type MaxIdCursor, idCursorFragment } from "./id-cursor";
 import { parseJsonColumn } from "./json-column";
 import type { NotifyingFollowerPage } from "./outbound-follow-store";
 import { RemoteAccountId } from "./remote-account-id";
-import { queryTyped, runTyped } from "./typed-sql";
+import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import {
   authorizeFollowRequest as authorizeFollowRequestSql,
   deleteFollow as deleteFollowSql,
@@ -21,7 +22,7 @@ import {
   listNotifyingFollowersAmong as listNotifyingFollowersAmongSql,
   rejectFollowRequest as rejectFollowRequestSql,
   upsertFollowOptions as upsertFollowOptionsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/follows";
 
 const IdRow = z.object({ id: z.string() });
 const OptionsRow = z.object({
@@ -211,20 +212,18 @@ export const listFollowers = async (
   cursor: IdCursor = {},
 ): Promise<Result<FollowEdge[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
+    const { where, order } = idCursorFragment(cursor);
     // The cursor sits in each branch so the page merges two index searches in
     // id order instead of sorting every follower.
-    const { results } = await db
-      .prepare(
-        `SELECT id, follower_account_id AS account_id, NULL AS actor_uri FROM follows
-         WHERE target_account_id = ? AND kind = 'Accepted' ${where}
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, follower_account_id AS account_id, NULL AS actor_uri FROM follows
+         WHERE target_account_id = ${accountId} AND kind = 'Accepted' ${where}
          UNION ALL
          SELECT id, NULL, remote_actor_uri FROM remote_follows
-         WHERE target_account_id = ? AND follow_kind = 'Accepted' ${where}
-         ${order} LIMIT ?`,
-      )
-      .bind(accountId, ...binds, accountId, ...binds, limit)
-      .all();
+         WHERE target_account_id = ${accountId} AND follow_kind = 'Accepted' ${where}
+         ${order} LIMIT ${limit}`,
+    ).all();
     return followEdges(results);
   });
 
@@ -313,21 +312,19 @@ export const listFollowRequests = async (
   cursor: MaxIdCursor = {},
 ): Promise<Result<FollowEdge[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment({
+    const { where, order } = idCursorFragment({
       maxId: cursor.maxId,
       sinceId: cursor.sinceId,
     });
-    const { results } = await db
-      .prepare(
-        `SELECT id, follower_account_id AS account_id, NULL AS actor_uri FROM follows
-         WHERE target_account_id = ? AND kind = 'Pending' ${where}
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, follower_account_id AS account_id, NULL AS actor_uri FROM follows
+         WHERE target_account_id = ${targetAccountId} AND kind = 'Pending' ${where}
          UNION ALL
          SELECT id, NULL, remote_actor_uri FROM remote_follows
-         WHERE target_account_id = ? AND remote_request_kind = 'Queued' ${where}
-         ${order} LIMIT ?`,
-      )
-      .bind(targetAccountId, ...binds, targetAccountId, ...binds, limit)
-      .all();
+         WHERE target_account_id = ${targetAccountId} AND remote_request_kind = 'Queued' ${where}
+         ${order} LIMIT ${limit}`,
+    ).all();
     return followEdges(results);
   });
 
@@ -342,18 +339,16 @@ export const listFollowing = async (
   cursor: IdCursor = {},
 ): Promise<Result<FollowEdge[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
+    const { where, order } = idCursorFragment(cursor);
     // As in `listFollowers`: a merge of two index searches, not a sort.
-    const { results } = await db
-      .prepare(
-        `SELECT id, target_account_id AS account_id, NULL AS actor_uri FROM follows
-         WHERE follower_account_id = ? AND kind = 'Accepted' ${where}
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, target_account_id AS account_id, NULL AS actor_uri FROM follows
+         WHERE follower_account_id = ${accountId} AND kind = 'Accepted' ${where}
          UNION ALL
          SELECT id, NULL, actor_uri FROM outbound_follows
-         WHERE account_id = ? AND state = 'Accepted' ${where}
-         ${order} LIMIT ?`,
-      )
-      .bind(accountId, ...binds, accountId, ...binds, limit)
-      .all();
+         WHERE account_id = ${accountId} AND state = 'Accepted' ${where}
+         ${order} LIMIT ${limit}`,
+    ).all();
     return followEdges(results);
   });

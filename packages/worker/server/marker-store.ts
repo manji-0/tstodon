@@ -1,3 +1,6 @@
+import { and, eq } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
 import { type ApiMarkerJSON, type ApiMarkersJSON, MARKER_TIMELINES } from "@tstodon/api";
 import { compileSchema, warmSchemas } from "@tstodon/core";
 import { err, ok, type Result } from "neverthrow";
@@ -6,11 +9,13 @@ import { nowIso } from "./clock";
 import { jsonStringArray, runD1, runD1Batch, type RepositoryError } from "./d1";
 import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import {
-  getMarkersByTimelines as getMarkersByTimelinesSql,
   listConversationReads as listConversationReadsSql,
   upsertConversationRead as upsertConversationReadSql,
+} from "./db/queries/conversation-reads";
+import {
+  getMarkersByTimelines as getMarkersByTimelinesSql,
   upsertMarker as upsertMarkerSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/markers";
 
 const ConversationReadRow = z.object({
   conversation_id: z.string(),
@@ -40,7 +45,7 @@ export const getMarkers = async (
   if (timelines.length === 0) {
     return ok({});
   }
-  // At most two timelines exist; pad the fixed-arity TypedSQL IN list.
+  // At most two timelines exist; pad the fixed-arity IN list.
   const timelineA = timelines[0] ?? "home";
   const timelineB = timelines[1] ?? timelineA;
   return runD1(async () => {
@@ -106,10 +111,17 @@ export const markConversationUnread = async (
   conversationId: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare("DELETE FROM conversation_reads WHERE account_id = ? AND conversation_id = ?")
-      .bind(accountId, conversationId)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .delete(t.conversationReads)
+        .where(
+          and(
+            eq(t.conversationReads.accountId, accountId),
+            eq(t.conversationReads.conversationId, conversationId),
+          ),
+        ),
+    ).run();
   });
 
 /** The last status the account read in each of these conversations, keyed by conversation id. */

@@ -3,13 +3,14 @@ import type { Result } from "neverthrow";
 import { jsonStringArray, parseRows, runD1, type RepositoryError } from "./d1";
 import {
   countActiveAccountsSince,
-  findAccountSignIn,
+  recordAccountActivityDay,
+} from "./db/queries/account-activity-days";
+import {
   listAccountIpsByAccountIdsJson,
   listAllAccountIps,
-  recordAccountActivityDay,
   recordAccountIp,
-  touchAccountSignIn,
-} from "./generated/prisma/sql";
+} from "./db/queries/account-ips";
+import { findAccountSignIn, touchAccountSignIn } from "./db/queries/accounts";
 import { clientIp } from "./ip-access";
 import { queryTyped, runTypedBatch } from "./typed-sql";
 

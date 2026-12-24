@@ -1,9 +1,11 @@
 import { env } from "cloudflare:test";
+import { plainSql } from "./sql-text";
 
 /**
- * Every D1 statement that `fails` picks (by its SQL and bound values)
+ * Every D1 statement that `fails` picks (by its {@link plainSql} and bound values)
  * rejects as a D1 error while `run` runs, alone (`first`, `all`, `raw`,
- * `run`) or with the batch it is in; other statements go through.
+ * `run`) or with the batch it is in; other statements go through. Throws when
+ * it picked none: the test would then pass without the failure it is about.
  */
 export const failingStatements = async <T>(
   fails: (sql: string, params: ReadonlyArray<unknown>) => boolean,
@@ -13,10 +15,13 @@ export const failingStatements = async <T>(
   const originals = new Map(
     ["first", "all", "raw", "run"].map((name) => [name, Reflect.get(prototype, name)]),
   );
+  let injected = false;
   const picked = (statement: object): boolean => {
     const sql: unknown = Reflect.get(statement, "statement");
     const params: unknown = Reflect.get(statement, "params");
-    return typeof sql === "string" && Array.isArray(params) && fails(sql, params);
+    const fault = typeof sql === "string" && Array.isArray(params) && fails(plainSql(sql), params);
+    injected ||= fault;
+    return fault;
   };
   for (const [name, original] of originals) {
     Reflect.set(prototype, name, function (this: object, ...args: unknown[]) {
@@ -37,7 +42,11 @@ export const failingStatements = async <T>(
       : Reflect.apply(batch, this, [statements]);
   });
   try {
-    return await run();
+    const result = await run();
+    if (!injected) {
+      throw new Error("no statement matched the fault");
+    }
+    return result;
   } finally {
     Reflect.set(database, "batch", batch);
     for (const [name, original] of originals) {
@@ -83,14 +92,18 @@ export const beforeStatement = async <T>(
   let pending = true;
   Reflect.set(prototype, "run", async function (this: object, ...args: unknown[]) {
     const sql: unknown = Reflect.get(this, "statement");
-    if (pending && typeof sql === "string" && matches(sql)) {
+    if (pending && typeof sql === "string" && matches(plainSql(sql))) {
       pending = false;
       await before();
     }
     return Reflect.apply(original, this, args);
   });
   try {
-    return await run();
+    const result = await run();
+    if (pending) {
+      throw new Error("no statement matched");
+    }
+    return result;
   } finally {
     Reflect.set(prototype, "run", original);
   }
@@ -111,7 +124,7 @@ export const beforeBatch = async <T>(
   Reflect.set(env.DB, "batch", async (statements: D1PreparedStatement[]): Promise<D1Result[]> => {
     const picked = statements.some((statement) => {
       const sql: unknown = Reflect.get(statement, "statement");
-      return typeof sql === "string" && matches(sql);
+      return typeof sql === "string" && matches(plainSql(sql));
     });
     if (pending && picked) {
       pending = false;
@@ -120,7 +133,11 @@ export const beforeBatch = async <T>(
     return original.call(env.DB, statements);
   });
   try {
-    return await run();
+    const result = await run();
+    if (pending) {
+      throw new Error("no batch matched");
+    }
+    return result;
   } finally {
     // The method is the prototype's: leave none on `DB` to shadow it.
     Reflect.deleteProperty(env.DB, "batch");

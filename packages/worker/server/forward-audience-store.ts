@@ -1,3 +1,7 @@
+import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { StatusTarget } from "@tstodon/domain";
 import type { Result } from "neverthrow";
 import { z } from "zod";
@@ -25,23 +29,25 @@ export const insertForwardAudienceStatement = (
   db: D1Database,
   activityId: string,
   audience: ForwardAudience,
-): D1PreparedStatement =>
-  db
-    .prepare(
-      `INSERT OR IGNORE INTO forward_audiences (activity_id, account_id)
-       SELECT ?1, account_id FROM (
+): D1PreparedStatement => {
+  const [localId, remoteId] = statusTargetColumns(audience.target);
+  const repliedToAccountId = audience.repliedToAccountId ?? null;
+  return d1PrepareTyped(
+    db,
+    sql`INSERT OR IGNORE INTO forward_audiences (activity_id, account_id)
+       SELECT ${activityId}, account_id FROM (
          SELECT account_id FROM statuses
-         WHERE kind = 'LocalReblog' AND (reblog_of_id = ?2 OR reblog_of_remote_id = ?3)
+         WHERE kind = 'LocalReblog' AND (reblog_of_id = ${localId} OR reblog_of_remote_id = ${remoteId})
          UNION
          SELECT s.account_id FROM status_quotes q
          JOIN statuses s ON s.id = q.status_id
-         WHERE q.quoted_status_id = ?2 OR q.quoted_remote_status_id = ?3
+         WHERE q.quoted_status_id = ${localId} OR q.quoted_remote_status_id = ${remoteId}
          UNION
-         SELECT ?4 WHERE ?4 IS NOT NULL
+         SELECT ${repliedToAccountId} WHERE ${repliedToAccountId} IS NOT NULL
        )
-       WHERE EXISTS (SELECT 1 FROM outbound_activities WHERE id = ?1)`,
-    )
-    .bind(activityId, ...statusTargetColumns(audience.target), audience.repliedToAccountId ?? null);
+       WHERE EXISTS (SELECT 1 FROM outbound_activities WHERE id = ${activityId})`,
+  );
+};
 
 const AccountIdRow = z.object({ account_id: z.string() });
 
@@ -53,14 +59,20 @@ export const listForwardAudiencePage = async (
   limit: number,
 ): Promise<Result<ReadonlyArray<string>, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT account_id FROM forward_audiences
-         WHERE activity_id = ? AND account_id > ?
-         ORDER BY account_id LIMIT ?`,
-      )
-      .bind(activityId, afterAccountId, limit)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .select({ account_id: t.forwardAudiences.accountId })
+        .from(t.forwardAudiences)
+        .where(
+          and(
+            eq(t.forwardAudiences.activityId, activityId),
+            gt(t.forwardAudiences.accountId, afterAccountId),
+          ),
+        )
+        .orderBy(asc(t.forwardAudiences.accountId))
+        .limit(limit),
+    ).all();
     return parseRows(AccountIdRow, rows.results).map((row) => row.account_id);
   });
 
@@ -70,5 +82,8 @@ export const deleteForwardAudience = async (
   activityId: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db.prepare("DELETE FROM forward_audiences WHERE activity_id = ?").bind(activityId).run();
+    await d1PrepareTyped(
+      db,
+      qb.delete(t.forwardAudiences).where(eq(t.forwardAudiences.activityId, activityId)),
+    ).run();
   });

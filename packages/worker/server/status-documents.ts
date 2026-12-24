@@ -1,5 +1,5 @@
 import type { ApiOriginalStatusJSON, ApiStatusJSON } from "@tstodon/api";
-import type { InstanceIdentity } from "@tstodon/domain";
+import type { InstanceIdentity, ThreadStatus } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import type { RepositoryError } from "./d1";
 import { mastodonStatuses } from "./local-status-documents";
@@ -42,12 +42,37 @@ export const statusDocumentsByIds = async (
   if (remotes.isErr()) {
     return err(remotes.error);
   }
+  return threadDocuments(
+    env,
+    identity,
+    [
+      ...[...locals.value.values()].map((status): ThreadStatus => ({ kind: "Local", status })),
+      ...[...remotes.value.values()]
+        .filter((status) => !locals.value.has(status.id))
+        .map((status): ThreadStatus => ({ kind: "Remote", status })),
+    ],
+    viewerId,
+  );
+};
+
+/** {@link statusDocumentsByIds} for statuses already loaded. */
+export const threadDocuments = async (
+  env: Env,
+  identity: InstanceIdentity,
+  statuses: ReadonlyArray<ThreadStatus>,
+  viewerId: string | undefined,
+): Promise<Result<ReadonlyMap<string, ApiStatusJSON>, RepositoryError>> => {
   const [localDocuments, remoteDocuments] = await Promise.all([
-    mastodonStatuses(env, identity, [...locals.value.values()], viewerId),
+    mastodonStatuses(
+      env,
+      identity,
+      statuses.flatMap((node) => (node.kind === "Local" ? [node.status] : [])),
+      viewerId,
+    ),
     mastodonRemoteStatuses(
       env,
       identity,
-      [...remotes.value.values()].filter((status) => !locals.value.has(status.id)),
+      statuses.flatMap((node) => (node.kind === "Remote" ? [node.status] : [])),
       viewerId,
     ),
   ]);

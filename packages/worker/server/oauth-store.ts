@@ -3,15 +3,19 @@ import { z } from "zod";
 import { nowIso } from "./clock";
 import { runD1, type RepositoryError } from "./d1";
 import {
-  consumeOauthAuthorizationCode as consumeOauthAuthorizationCodeSql,
-  deleteExpiredOauthAuthorizationCodes as deleteExpiredOauthAuthorizationCodesSql,
   deleteOauthAccessToken as deleteOauthAccessTokenSql,
+  insertOauthAccessToken as insertOauthAccessTokenSql,
+} from "./db/queries/oauth-access-tokens";
+import {
   findOauthApplicationByClientId as findOauthApplicationByClientIdSql,
   findOauthApplicationById as findOauthApplicationByIdSql,
-  insertOauthAccessToken as insertOauthAccessTokenSql,
   insertOauthApplication as insertOauthApplicationSql,
+} from "./db/queries/oauth-applications";
+import {
+  consumeOauthAuthorizationCode as consumeOauthAuthorizationCodeSql,
+  deleteExpiredOauthAuthorizationCodes as deleteExpiredOauthAuthorizationCodesSql,
   insertOauthAuthorizationCode as insertOauthAuthorizationCodeSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/oauth-authorization-codes";
 import { newEntityId } from "./ids";
 import { queryTyped, runTyped, runTypedBatch } from "./typed-sql";
 

@@ -63,7 +63,7 @@ import { pollJson } from "./poll-document";
 import { noteQuotePolicy, quoteInteractionPolicy } from "./quote-policy-name";
 import { documentsById } from "./documents-by-id";
 import { jsonStringArray, runD1, type RepositoryError } from "./d1";
-import { listFollowedAccountIds as listFollowedAccountIdsSql } from "./generated/prisma/sql";
+import { listFollowedAccountIds as listFollowedAccountIdsSql } from "./db/queries/follows";
 import { queryTyped } from "./typed-sql";
 import { taggedCollectionDocuments } from "./tagged-collection-documents";
 

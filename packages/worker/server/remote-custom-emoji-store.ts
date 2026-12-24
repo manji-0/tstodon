@@ -1,3 +1,7 @@
+import { eq, or, type SQL, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { Hostname } from "@tstodon/domain";
 import type { Result } from "neverthrow";
 import { z } from "zod";
@@ -39,16 +43,26 @@ const entryOf = (row: z.infer<typeof Row>): RemoteEmojiEntry => ({
   disabled: row.disabled !== 0,
 });
 
-const COLUMNS = "SELECT domain, shortcode, image_url, disabled FROM remote_custom_emojis";
-const MATCHES = "(?3 IS NULL OR shortcode LIKE ?3 ESCAPE '\\')";
+const COLUMNS = sql`SELECT domain, shortcode, image_url, disabled FROM remote_custom_emojis`;
+const matches = (pattern: string | null): SQL =>
+  sql`(${pattern} IS NULL OR shortcode LIKE ${pattern} ESCAPE '\\')`;
 
-/** A page of every domain's emoji after `(?1, ?2)`, `?3` a shortcode pattern, `?4` rows. */
-export const REMOTE_EMOJI_PAGE_SQL = `${COLUMNS} WHERE (domain, shortcode) > (?1, ?2) AND ${MATCHES}
-  ORDER BY domain, shortcode LIMIT ?4`;
+/** A page of every domain's emoji after `after`, `pattern` a shortcode pattern, `limit` rows. */
+export const remoteEmojiPageSql = (
+  after: RemoteEmojiKey,
+  pattern: string | null,
+  limit: number,
+): SQL => sql`${COLUMNS} WHERE (domain, shortcode) > (${after.domain}, ${after.shortcode}) AND ${matches(pattern)}
+  ORDER BY domain, shortcode LIMIT ${limit}`;
 
-/** A page of domain `?1`'s emoji after shortcode `?2`, `?3` a shortcode pattern, `?4` rows. */
-export const REMOTE_EMOJI_DOMAIN_PAGE_SQL = `${COLUMNS} WHERE domain = ?1 AND shortcode > ?2 AND ${MATCHES}
-  ORDER BY shortcode LIMIT ?4`;
+/** A page of `domain`'s emoji after shortcode `after`, `pattern` a shortcode pattern, `limit` rows. */
+export const remoteEmojiDomainPageSql = (
+  domain: string,
+  after: string,
+  pattern: string | null,
+  limit: number,
+): SQL => sql`${COLUMNS} WHERE domain = ${domain} AND shortcode > ${after} AND ${matches(pattern)}
+  ORDER BY shortcode LIMIT ${limit}`;
 
 /** `value` as a `LIKE` pattern that matches it anywhere, as `sanitize_sql_like`. */
 const containing = (value: string): string => `%${value.replace(/[\\%_]/g, "\\$&")}%`;
@@ -71,19 +85,21 @@ export const pageRemoteCustomEmojis = (
 > =>
   runD1(async () => {
     const pattern = filter.shortcode === "" ? null : containing(filter.shortcode);
-    const statement =
+    const statement = d1PrepareTyped(
+      db,
       filter.domain === ""
-        ? db
-            .prepare(REMOTE_EMOJI_PAGE_SQL)
-            .bind(after?.domain ?? "", after?.shortcode ?? "", pattern, REMOTE_EMOJI_PAGE + 1)
-        : db
-            .prepare(REMOTE_EMOJI_DOMAIN_PAGE_SQL)
-            .bind(
-              filter.domain,
-              after?.domain === filter.domain ? after.shortcode : "",
-              pattern,
-              REMOTE_EMOJI_PAGE + 1,
-            );
+        ? remoteEmojiPageSql(
+            { domain: after?.domain ?? "", shortcode: after?.shortcode ?? "" },
+            pattern,
+            REMOTE_EMOJI_PAGE + 1,
+          )
+        : remoteEmojiDomainPageSql(
+            filter.domain,
+            after?.domain === filter.domain ? after.shortcode : "",
+            pattern,
+            REMOTE_EMOJI_PAGE + 1,
+          ),
+    );
     const rows = parseRows(Row, (await statement.all()).results);
     const entries = rows.slice(0, REMOTE_EMOJI_PAGE).map(entryOf);
     const last = entries.at(-1);
@@ -96,12 +112,12 @@ export const pageRemoteCustomEmojis = (
     };
   });
 
-/** The rows `?1` names, a JSON array of `[domain, shortcode]` pairs. */
-const NAMED = `(domain, shortcode) IN (
-  SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1)
+/** The rows `keysJson` names, a JSON array of `[domain, shortcode]` pairs. */
+const named = (keysJson: string): SQL => sql`(domain, shortcode) IN (
+  SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(${keysJson})
 )`;
 
-/** `keys` as {@link NAMED} binds them, the first {@link MAX_BATCH}. */
+/** `keys` as {@link named} binds them, the first {@link MAX_BATCH}. */
 const namedKeys = (keys: ReadonlyArray<RemoteEmojiKey>): string =>
   JSON.stringify(keys.slice(0, MAX_BATCH).map((key) => [key.domain, key.shortcode]));
 
@@ -115,10 +131,10 @@ export const setRemoteCustomEmojisDisabled = (
   disabled: boolean,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(`UPDATE remote_custom_emojis SET disabled = ?2 WHERE ${NAMED}`)
-      .bind(namedKeys(keys), disabled ? 1 : 0)
-      .run();
+    await d1PrepareTyped(
+      db,
+      sql`UPDATE remote_custom_emojis SET disabled = ${disabled ? 1 : 0} WHERE ${named(namedKeys(keys))}`,
+    ).run();
   });
 
 /** The remote emoji `keys` names that are held, as `Form::CustomEmojiBatch#custom_emojis` finds them. */
@@ -129,7 +145,7 @@ export const findRemoteCustomEmojis = (
   runD1(async () =>
     parseRows(
       Row,
-      (await db.prepare(`${COLUMNS} WHERE ${NAMED}`).bind(namedKeys(keys)).all()).results,
+      (await d1PrepareTyped(db, sql`${COLUMNS} WHERE ${named(namedKeys(keys))}`).all()).results,
     ).map(entryOf),
   );
 
@@ -143,7 +159,10 @@ export const deleteRemoteCustomEmojis = (
   keys: ReadonlyArray<RemoteEmojiKey>,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db.prepare(`DELETE FROM remote_custom_emojis WHERE ${NAMED}`).bind(namedKeys(keys)).run();
+    await d1PrepareTyped(
+      db,
+      sql`DELETE FROM remote_custom_emojis WHERE ${named(namedKeys(keys))}`,
+    ).run();
   });
 
 /**
@@ -157,11 +176,15 @@ export const deleteRemoteCustomEmojisOfDomain = (
   host: Hostname,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `DELETE FROM remote_custom_emojis
-         WHERE domain = ?1 OR substr(domain, -length(?1) - 1) = '.' || ?1`,
-      )
-      .bind(host)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .delete(t.remoteCustomEmojis)
+        .where(
+          or(
+            eq(t.remoteCustomEmojis.domain, host),
+            sql`substr(${t.remoteCustomEmojis.domain}, -length(${host}) - 1) = '.' || ${host}`,
+          ),
+        ),
+    ).run();
   });

@@ -1,30 +1,15 @@
-import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
-import {
-  countUnreadNotifications,
-  listListMembers,
-  pageAccountDomainBlocks,
-  pageFollowedTags,
-} from "./generated/prisma/sql";
+import { queryPlan } from "../test/query-plan";
+import { pageAccountDomainBlocks } from "./db/queries/account-domain-blocks";
+import { listListMembers } from "./db/queries/account-list-members";
+import { pageFollowedTags } from "./db/queries/followed-tags";
+import { countUnreadNotifications } from "./db/queries/notifications";
 import { pageEngagedTargetsSql } from "./status-interaction-store";
-import { d1PrepareTyped, type TypedSqlLike } from "./typed-sql";
-
-const plan = async (typed: TypedSqlLike): Promise<string[]> => {
-  const { results } = await d1PrepareTyped(env.DB, {
-    sql: `EXPLAIN QUERY PLAN ${typed.sql}`,
-    values: typed.values,
-  }).all();
-  return z
-    .array(z.object({ detail: z.string() }))
-    .parse(results)
-    .map((row) => row.detail);
-};
 
 /** The pages REST-17 added seek their rows by index, in the page's order. */
 describe("paged list statements", () => {
   it("walks an account's domain blocks by (account_id, id)", async () => {
-    const details = await plan(pageAccountDomainBlocks("a", "", "", 100));
+    const details = await queryPlan(pageAccountDomainBlocks("a", "", "", 100));
 
     expect(details).toContainEqual(
       expect.stringMatching(
@@ -35,7 +20,7 @@ describe("paged list statements", () => {
   });
 
   it("walks an account's followed tags by (account_id, id)", async () => {
-    const details = await plan(pageFollowedTags("a", "", "", 100));
+    const details = await queryPlan(pageFollowedTags("a", "", "", 100));
 
     expect(details).toContainEqual(
       expect.stringMatching(/SEARCH followed_tags USING INDEX idx_followed_tags_account_id/),
@@ -44,7 +29,7 @@ describe("paged list statements", () => {
   });
 
   it("seeks a list's local and remote members by primary key", async () => {
-    const details = await plan(listListMembers("l", "", "", 40));
+    const details = await queryPlan(listListMembers("l", "", "", 40));
 
     expect(details.filter((detail) => /^SCAN /.test(detail))).toEqual([]);
     expect(details).toContainEqual(
@@ -62,14 +47,9 @@ describe("paged list statements", () => {
   it.each(["favourites", "bookmarks"] as const)(
     "walks an account's %s by (account_id, id)",
     async (table) => {
-      const page = pageEngagedTargetsSql(table, "a", 20, { sinceId: "1", maxId: "9" });
-      const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${page.sql}`)
-        .bind(...page.binds)
-        .all();
-      const details = z
-        .array(z.object({ detail: z.string() }))
-        .parse(results)
-        .map((row) => row.detail);
+      const details = await queryPlan(
+        pageEngagedTargetsSql(table, "a", 20, { sinceId: "1", maxId: "9" }),
+      );
 
       expect(details).toEqual([
         `SEARCH ${table} USING INDEX idx_${table}_account_id (account_id=? AND id>? AND id<?)`,
@@ -78,7 +58,7 @@ describe("paged list statements", () => {
   );
 
   it("counts unread notifications in (account_id, id) order", async () => {
-    const details = await plan(countUnreadNotifications("a", "", "", 100));
+    const details = await queryPlan(countUnreadNotifications("a", "", "", 100));
 
     expect(details).toContainEqual(expect.stringMatching(/SEARCH n USING INDEX/));
     expect(details.filter((detail) => /^SCAN (n|notifications)\b/.test(detail))).toEqual([]);

@@ -1,3 +1,7 @@
+import { and, eq, or } from "drizzle-orm";
+import { literal, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { Collection, RemoteCollection } from "@tstodon/domain";
 import { ok, type Result } from "neverthrow";
 import { type RepositoryError, runD1 } from "./d1";
@@ -41,12 +45,21 @@ export const notifyCollectionUpdate = async (
   );
   for (const item of members) {
     const cleared = await runD1(() =>
-      env.DB.prepare(
-        `DELETE FROM notifications WHERE account_id = ?1 AND kind = 'collection_update'
-           AND (collection_id = ?2 OR remote_collection_id = ?2)`,
-      )
-        .bind(item.accountId, collection.id)
-        .run(),
+      d1PrepareTyped(
+        env.DB,
+        qb
+          .delete(t.notifications)
+          .where(
+            and(
+              eq(t.notifications.accountId, item.accountId),
+              eq(t.notifications.kind, literal("collection_update")),
+              or(
+                eq(t.notifications.collectionId, collection.id),
+                eq(t.notifications.remoteCollectionId, collection.id),
+              ),
+            ),
+          ),
+      ).run(),
     );
     if (cleared.isErr()) {
       return cleared.map(() => undefined);

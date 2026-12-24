@@ -1,3 +1,4 @@
+import { type SQL, sql } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
@@ -5,16 +6,18 @@ import { newEntityId } from "./ids";
 import { nowIso } from "./clock";
 import { type IdCursor, idCursorFragment } from "./id-cursor";
 import { RemoteAccountId } from "./remote-account-id";
-import { CountedRow, queryTyped, runTyped } from "./typed-sql";
+import { CountedRow, d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import {
   deleteBlock as deleteBlockSql,
-  deleteMute as deleteMuteSql,
-  findActiveMute as findActiveMuteSql,
   findBlock as findBlockSql,
   findSilencingOfAnyJson as findSilencingOfAnyJsonSql,
   upsertBlock as upsertBlockSql,
+} from "./db/queries/blocks";
+import {
+  deleteMute as deleteMuteSql,
+  findActiveMute as findActiveMuteSql,
   upsertMute as upsertMuteSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/mutes";
 
 const IdRow = z.object({ id: z.string() });
 const UriRow = z.object({ uri: z.string() });
@@ -111,14 +114,12 @@ export const listBlockedAccounts = async (
   cursor: IdCursor = {},
 ): Promise<Result<BlockedAccount[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT id, target_account_id, target_actor_uri, created_at FROM blocks
-         WHERE blocker_account_id = ? ${where} ${order} LIMIT ?`,
-      )
-      .bind(blockerAccountId, ...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, target_account_id, target_actor_uri, created_at FROM blocks
+         WHERE blocker_account_id = ${blockerAccountId} ${where} ${order} LIMIT ${limit}`,
+    ).all();
     const rows = parseRows(
       z.object({
         id: z.string(),
@@ -144,15 +145,13 @@ export const listMutedAccounts = async (
   cursor: IdCursor = {},
 ): Promise<Result<MutedAccount[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT id, target_account_id, target_actor_uri, notifications, expires_at, created_at FROM mutes
-         WHERE account_id = ?
-           AND (expires_at IS NULL OR expires_at > ?) ${where} ${order} LIMIT ?`,
-      )
-      .bind(accountId, nowIso(), ...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, target_account_id, target_actor_uri, notifications, expires_at, created_at FROM mutes
+         WHERE account_id = ${accountId}
+           AND (expires_at IS NULL OR expires_at > ${nowIso()}) ${where} ${order} LIMIT ${limit}`,
+    ).all();
     const rows = parseRows(
       z.object({
         id: z.string(),
@@ -223,33 +222,32 @@ export const silencesAnyOf = async (
 /**
  * SQL fragment selecting the account ids a viewer must not see: accounts the
  * viewer blocks, accounts that block the viewer, and active muted accounts.
- * Bind order: (viewerId, viewerId, viewerId, nowIso).
+ * An anonymous viewer (`''`) suppresses nobody.
  */
-export const SUPPRESSED_ACCOUNT_IDS_SQL = `(
+export const suppressedAccountIds = (viewerId: string, now: string): SQL => sql`(
   SELECT target_account_id FROM blocks
-    WHERE blocker_account_id = ? AND target_account_id IS NOT NULL
+    WHERE blocker_account_id = ${viewerId} AND target_account_id IS NOT NULL
   UNION ALL
   SELECT blocker_account_id FROM blocks
-    WHERE target_account_id = ? AND blocker_account_id IS NOT NULL
+    WHERE target_account_id = ${viewerId} AND blocker_account_id IS NOT NULL
   UNION ALL
   SELECT target_account_id FROM mutes
-    WHERE account_id = ? AND target_account_id IS NOT NULL
-      AND (expires_at IS NULL OR expires_at > ?)
+    WHERE account_id = ${viewerId} AND target_account_id IS NOT NULL
+      AND (expires_at IS NULL OR expires_at > ${now})
 )`;
 
 /**
  * SQL fragment selecting the remote actor URIs a viewer must not see: the
  * actors it blocks, the actors that block it, and its active mutes, as
- * {@link SUPPRESSED_ACCOUNT_IDS_SQL} for local accounts. Bind order:
- * (viewerId, viewerId, viewerId, nowIso).
+ * {@link suppressedAccountIds} for local accounts.
  */
-export const SUPPRESSED_ACTOR_URIS_SQL = `(
-  SELECT target_actor_uri FROM blocks WHERE blocker_account_id = ?
+export const suppressedActorUris = (viewerId: string, now: string): SQL => sql`(
+  SELECT target_actor_uri FROM blocks WHERE blocker_account_id = ${viewerId}
   UNION
-  SELECT actor_uri FROM remote_blocks WHERE account_id = ?
+  SELECT actor_uri FROM remote_blocks WHERE account_id = ${viewerId}
   UNION
   SELECT target_actor_uri FROM mutes
-    WHERE account_id = ? AND (expires_at IS NULL OR expires_at > ?)
+    WHERE account_id = ${viewerId} AND (expires_at IS NULL OR expires_at > ${now})
 )`;
 
 /**
@@ -268,14 +266,14 @@ export const listSuppressedAuthors = async (
   const now = nowIso();
   const rows = await runD1(async () =>
     Promise.all([
-      db
-        .prepare(`SELECT id FROM accounts WHERE id IN ${SUPPRESSED_ACCOUNT_IDS_SQL}`)
-        .bind(viewerId, viewerId, viewerId, now)
-        .all(),
-      db
-        .prepare(`SELECT target_actor_uri AS uri FROM ${SUPPRESSED_ACTOR_URIS_SQL}`)
-        .bind(viewerId, viewerId, viewerId, now)
-        .all(),
+      d1PrepareTyped(
+        db,
+        sql`SELECT id FROM accounts WHERE id IN ${suppressedAccountIds(viewerId, now)}`,
+      ).all(),
+      d1PrepareTyped(
+        db,
+        sql`SELECT target_actor_uri AS uri FROM ${suppressedActorUris(viewerId, now)}`,
+      ).all(),
     ]),
   );
   if (rows.isErr()) {

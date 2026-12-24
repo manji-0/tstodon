@@ -4,11 +4,13 @@ import { z } from "zod";
 import { runD1, runD1Batch, type RepositoryError } from "./d1";
 import {
   advanceBackfillCursor as advanceBackfillCursorSql,
+  readBackfillCursor as readBackfillCursorSql,
+} from "./db/queries/backfill-cursors";
+import { pruneUnreferencedRemoteActors as pruneUnreferencedRemoteActorsSql } from "./db/queries/remote-actors";
+import {
   listRemoteStatusRetentionSlice as listRemoteStatusRetentionSliceSql,
   pruneRemoteStatusRetentionSlice as pruneRemoteStatusRetentionSliceSql,
-  pruneUnreferencedRemoteActors as pruneUnreferencedRemoteActorsSql,
-  readBackfillCursor as readBackfillCursorSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-statuses";
 import { firstEntityIdAt } from "./ids";
 import { elapsedMs, writeMetric } from "./metrics";
 import { optionalEnvString, parseInstanceIdentity } from "./runtime-config";
