@@ -8,7 +8,11 @@ import { notificationDisposition } from "./notification-policy";
 
 // Mastodon reads whether a direct mention answers the recipient only when
 // the answer can change the outcome: for a sender the recipient does not
-// follow, under a policy that does not accept private mentions.
+// follow, under a policy that does not accept private mentions. The mention's
+// own status is always read, in the round of the other checks.
+
+/** What reading the mention's status costs: its row and its media. */
+const STATUS_READ = 2;
 
 const post = async (email: string, path: string, body: Record<string, unknown> = {}) => {
   const response = await SELF.fetch(`https://example.com${path}`, {
@@ -63,10 +67,10 @@ describe("the notification policy's cost for a direct mention", () => {
 
     // A favourite has no thread to walk: the baseline for each sender.
     expect(await statements(recipient.id, friend.id, "mention", fromFriend)).toBe(
-      await statements(recipient.id, friend.id, "favourite", fromFriend),
+      (await statements(recipient.id, friend.id, "favourite", fromFriend)) + STATUS_READ,
     );
     expect(await statements(recipient.id, stranger.id, "mention", fromStranger)).toBeGreaterThan(
-      await statements(recipient.id, stranger.id, "favourite", fromStranger),
+      (await statements(recipient.id, stranger.id, "favourite", fromStranger)) + STATUS_READ,
     );
   });
 
@@ -90,7 +94,7 @@ describe("the notification policy's cost for a direct mention", () => {
     );
 
     expect(await statements(recipient.id, stranger.id, "mention", status.id)).toBe(
-      await statements(recipient.id, stranger.id, "favourite", status.id),
+      (await statements(recipient.id, stranger.id, "favourite", status.id)) + STATUS_READ,
     );
   });
 });

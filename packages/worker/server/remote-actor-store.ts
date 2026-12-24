@@ -53,6 +53,7 @@ import {
   findRemoteActorByHandle as findRemoteActorByHandleSql,
   findRemoteActorByUri as findRemoteActorByUriSql,
   listStaleRemoteActorUris as listStaleRemoteActorUrisSql,
+  findMentionedRemoteActors as findMentionedRemoteActorsSql,
   findRemoteActorsByUris as findRemoteActorsByUrisSql,
   findRemoteActorsByHandlesJson as findRemoteActorsByHandlesJsonSql,
   listKnownRemoteInboxes as listKnownRemoteInboxesSql,
@@ -284,6 +285,28 @@ export const findRemoteActorsByUris = async (
         actor,
       ]),
     ),
+  );
+};
+
+/** The remote actors the local notes `statusIds` show as mentions, keyed by actor URI. */
+export const findMentionedRemoteActors = async (
+  db: D1Database,
+  statusIds: ReadonlyArray<string>,
+): Promise<Result<ReadonlyMap<string, RemoteActor>, RepositoryError>> => {
+  if (statusIds.length === 0) {
+    return ok(new Map<string, RemoteActor>());
+  }
+  const queried = await runD1(async () =>
+    queryTyped(db, findMentionedRemoteActorsSql(jsonStringArray(statusIds)), RemoteActorRowSchema),
+  );
+  return queried.map(
+    (rows) =>
+      new Map(
+        okValues(rows.map((row) => remoteActorFromRow(row))).map((actor) => [
+          actor.actorUri,
+          actor,
+        ]),
+      ),
   );
 };
 

@@ -116,11 +116,8 @@ const unansweredPrivateMention = async (
   identity: InstanceIdentity,
   input: DispositionInput,
   sender: Sender,
+  status: Result<ThreadStatus | undefined, RepositoryError>,
 ): Promise<Result<boolean, RepositoryError>> => {
-  if (input.kind !== "mention" || !input.statusId) {
-    return ok(false);
-  }
-  const status = await mentionStatus(db, sender, input.statusId);
   if (status.isErr()) {
     return err(status.error);
   }
@@ -219,6 +216,7 @@ const senderFacts = async (
   policy: NotificationPolicy,
   input: DispositionInput,
   sender: Sender,
+  mentioning: Result<ThreadStatus | undefined, RepositoryError>,
   profile: Result<SenderProfile, RepositoryError>,
   follows: Result<FollowFacts, RepositoryError>,
   localCreatedAt: string | undefined,
@@ -233,7 +231,7 @@ const senderFacts = async (
     policy,
     follows.value.followedByRecipient,
   )
-    ? await unansweredPrivateMention(db, identity, input, sender)
+    ? await unansweredPrivateMention(db, identity, input, sender, mentioning)
     : ok(false);
   if (unanswered.isErr()) {
     return err(unanswered.error);
@@ -266,13 +264,16 @@ export const notificationDisposition = async (
     ? { kind: "Remote", actorUri: actorUri.value }
     : { kind: "Local", accountId: input.senderId };
   // All read with the acceptance check, not after it: an accepted sender is
-  // rare, a serial round is not.
-  const [accepted, policy, account, profile, follows] = await Promise.all([
+  // rare, a serial round is not. A mention's status is read for its visibility.
+  const [accepted, policy, account, profile, follows, mentioning] = await Promise.all([
     isSenderAccepted(db, input.recipientId, input.senderId),
     findNotificationPolicy(db, input.recipientId),
     sender.kind === "Local" ? findAccountById(db, input.senderId) : ok(undefined),
     senderProfile(db, sender),
     followFacts(db, input.recipientId, sender),
+    input.kind === "mention" && input.statusId
+      ? mentionStatus(db, sender, input.statusId)
+      : ok(undefined),
   ]);
   if (accepted.isErr()) {
     return err(accepted.error);
@@ -295,6 +296,7 @@ export const notificationDisposition = async (
     policy.value,
     input,
     sender,
+    mentioning,
     profile,
     follows,
     account.value?.createdAt,

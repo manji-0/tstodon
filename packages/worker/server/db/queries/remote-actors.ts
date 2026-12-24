@@ -222,6 +222,35 @@ export const findRemoteActorsByUris = statement<[urisJson: string]>((urisJson) =
     .where(inJsonList(t.remoteActors.actorUri, urisJson)),
 );
 
+/** The remote actors the local notes `statusIdsJson` show as mentions. */
+export const findMentionedRemoteActors = statement<[statusIdsJson: string]>((statusIdsJson) =>
+  qb
+    .select({
+      actor_uri: t.remoteActors.actorUri,
+      username: t.remoteActors.username,
+      domain: t.remoteActors.domain,
+      inbox_uri: t.remoteActors.inboxUri,
+      shared_inbox_uri: t.remoteActors.sharedInboxUri,
+      display_name: t.remoteActors.displayName,
+      profile_json: t.remoteActors.profileJson,
+      moved_to: t.remoteActors.movedTo,
+      outbox_uri: t.remoteActors.outboxUri,
+      featured_uri: t.remoteActors.featuredUri,
+      featured_tags_uri: t.remoteActors.featuredTagsUri,
+      followers_uri: t.remoteActors.followersUri,
+      following_uri: t.remoteActors.followingUri,
+      fetched_at: t.remoteActors.fetchedAt,
+      last_webfingered_at: t.remoteActors.lastWebfingeredAt,
+    })
+    .from(t.remoteActors)
+    .where(
+      sql`${t.remoteActors.actorUri} IN (
+        SELECT actor_uri FROM status_remote_mentions
+        WHERE status_id IN (SELECT value FROM json_each(${statusIdsJson})) AND silent = 0
+      )`,
+    ),
+);
+
 /**
  * The inboxes beyond its followers' that may hold a copy of a local account,
  * as Mastodon's `AccountReachFinder`: the remote actors that reported it,
