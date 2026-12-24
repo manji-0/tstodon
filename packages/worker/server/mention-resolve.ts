@@ -89,14 +89,22 @@ export type ResolvedMentions = Readonly<{
   remoteHandles: ReadonlyArray<RemoteMention>;
 }>;
 
+/** The local accounts post text mentions. */
+export const findMentionedLocals = (
+  db: D1Database,
+  identity: InstanceIdentity,
+  text: string,
+): Promise<Result<ReadonlyArray<LocalAccount>, RepositoryError>> =>
+  findAccountsByUsernames(db, [...mentionUsernames(text, identity.domain)]);
+
 export const resolveMentions = async (
   env: Env,
   identity: InstanceIdentity,
   text: string,
+  /** {@link findMentionedLocals} of `text`, when the caller already read them. */
+  localsRead?: Result<ReadonlyArray<LocalAccount>, RepositoryError>,
 ): Promise<Result<ResolvedMentions, RepositoryError>> => {
-  const locals = await findAccountsByUsernames(env.DB, [
-    ...mentionUsernames(text, identity.domain),
-  ]);
+  const locals = localsRead ?? (await findMentionedLocals(env.DB, identity, text));
   if (locals.isErr()) {
     return err(locals.error);
   }

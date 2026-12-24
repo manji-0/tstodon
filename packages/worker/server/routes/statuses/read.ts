@@ -6,7 +6,7 @@ import {
   type ThreadStatus,
 } from "@tstodon/domain";
 import { authenticate } from "../../auth";
-import { statusDocumentsByIds } from "../../status-documents";
+import { threadDocuments } from "../../status-documents";
 import {
   listThreadAncestors,
   listThreadDescendants,
@@ -15,19 +15,24 @@ import {
 import { permittedStatusIds } from "../../status-filter";
 import { jsonAuthError, jsonRepositoryError, requireUser } from "../../http";
 import { mastodonRemoteStatuses } from "../../remote-status-documents";
-import { mastodonStatus, mastodonStatuses } from "../../local-status-documents";
+import { mastodonStatuses } from "../../local-status-documents";
 import { parseInstanceIdentity } from "../../runtime-config";
 import { err, ok, type Result } from "neverthrow";
 import type { RepositoryError } from "../../d1";
-import { findRemoteStatusById, findRemoteStatusesByIds } from "../../remote-status-store";
+import { findRemoteStatusesByIds } from "../../remote-status-store";
 import { findThreadRefresh, requestRemoteThreadBackfill } from "../../remote-thread-backfill";
 import { requestQuoteRefresh } from "../../quote-retry-queue";
 import { ContextLimits, findStatusById, findStatusesByIds } from "../../status-store";
-import { canViewRemoteBoost, canViewRemoteStatus, canViewStatus } from "../../visibility-guard";
+import { canViewRemoteBoost } from "../../visibility-guard";
 import { findRemoteBoostById } from "../../remote-boost-store";
 import { remoteBoostDocuments } from "../../remote-boost-documents";
 import { documentsById } from "../../documents-by-id";
-import { findShownStatusAnywhere } from "../../found-status";
+import {
+  canViewFoundStatus,
+  findStatusAnywhere,
+  type FoundStatus,
+  showsFoundStatus,
+} from "../../found-status";
 import { contextAsyncRefreshHeader } from "../async-refreshes";
 
 /** A remote actor's boost, fetched by its id as Mastodon allows for reblogs. */
@@ -48,37 +53,23 @@ const visibleRemoteBoostDocument = async (
   return documents.map((rendered) => rendered[0] ?? null);
 };
 
+/**
+ * `found` as the viewer sees it, or null when it may not. The answer renders
+ * beside the check, not after it: a status asked for by id is rarely refused.
+ */
 const visibleStatusDocument = async (
   env: Env,
   identity: InstanceIdentity,
-  id: string,
+  found: FoundStatus,
   viewerId: string | undefined,
 ): Promise<Result<ApiStatusJSON | null, RepositoryError>> => {
-  const status = await findStatusById(env.DB, id);
-  if (status.isErr()) {
-    return err(status.error);
-  }
-  if (!status.value) {
-    const remote = await findRemoteStatusById(env.DB, id);
-    if (remote.isErr()) {
-      return err(remote.error);
-    }
-    if (!remote.value) {
-      return visibleRemoteBoostDocument(env, identity, id, viewerId);
-    }
-    if (!(await canViewRemoteStatus(env.DB, remote.value, viewerId))) {
-      return ok(null);
-    }
-    return (await mastodonRemoteStatuses(env, identity, [remote.value], viewerId)).map(
-      (documents) => documents[0] ?? null,
-    );
-  }
-  if (!(await canViewStatus(env.DB, status.value, viewerId))) {
-    return ok(null);
-  }
-  return (await mastodonStatus(env, identity, status.value, viewerId)).map(
-    (document) => document ?? null,
-  );
+  const [visible, rendered] = await Promise.all([
+    canViewFoundStatus(env.DB, found, viewerId),
+    found.kind === "LocalStatus"
+      ? mastodonStatuses(env, identity, [found.status], viewerId)
+      : mastodonRemoteStatuses(env, identity, [found.status], viewerId),
+  ]);
+  return visible ? rendered.map((documents) => documents[0] ?? null) : ok(null);
 };
 
 /** Mastodon caps `GET /api/v1/statuses?id[]=` at 20 ids. */
@@ -147,8 +138,15 @@ export const getV1StatusesById = async (c: Context<{ Bindings: Env }, "/api/v1/s
   if (auth.isErr()) {
     return jsonAuthError(c, auth.error);
   }
+  const id = c.req.param("id");
+  const found = await findStatusAnywhere(c.env.DB, id);
+  if (found.isErr()) {
+    return jsonRepositoryError(c, found.error.message);
+  }
   const viewerId = auth.value.kind === "Account" ? auth.value.account.id : undefined;
-  const document = await visibleStatusDocument(c.env, identity.value, c.req.param("id"), viewerId);
+  const document = await (found.value
+    ? visibleStatusDocument(c.env, identity.value, found.value, viewerId)
+    : visibleRemoteBoostDocument(c.env, identity.value, id, viewerId));
   if (document.isErr()) {
     return jsonRepositoryError(c, document.error.message);
   }
@@ -157,7 +155,7 @@ export const getV1StatusesById = async (c: Context<{ Bindings: Env }, "/api/v1/s
   }
   // As Mastodon's `show`, a stale quote's stamp is checked again, off the request path.
   if (document.value.quote !== null) {
-    await requestQuoteRefresh(c.env, c.req.param("id"));
+    await requestQuoteRefresh(c.env, id);
   }
   return c.json(document.value);
 };
@@ -175,7 +173,7 @@ export const getV1StatusesByIdContext = async (
   }
   const viewerId = auth.value.kind === "Account" ? auth.value.account.id : undefined;
   // The thread of a local status or a cached remote one, across both.
-  const found = await findShownStatusAnywhere(c.env, c.req.param("id"), viewerId);
+  const found = await findStatusAnywhere(c.env.DB, c.req.param("id"));
   if (found.isErr()) {
     return jsonRepositoryError(c, found.error.message);
   }
@@ -186,6 +184,19 @@ export const getV1StatusesByIdContext = async (
     found.value.kind === "LocalStatus"
       ? { kind: "Local", status: found.value.status }
       : { kind: "Remote", status: found.value.status };
+  const limits = viewerId ? ContextLimits.authenticated : ContextLimits.anonymous;
+  // The thread loads beside the check of the status it is asked under.
+  const [shown, ancestors, descendants] = await Promise.all([
+    showsFoundStatus(c.env, found.value, viewerId),
+    listThreadAncestors(c.env.DB, identity.value, start, limits.ancestors),
+    listThreadDescendants(c.env.DB, identity.value, start, limits.descendants, limits.depth),
+  ]);
+  if (shown.isErr()) {
+    return jsonRepositoryError(c, shown.error.message);
+  }
+  if (!shown.value) {
+    return c.json({ error: "Record not found", kind: "NotFound" }, 404);
+  }
   // As Mastodon, only a signed-in reader starts a fetch, and any reader is told of a running one.
   const refresh =
     start.kind !== "Remote"
@@ -193,11 +204,6 @@ export const getV1StatusesByIdContext = async (
       : viewerId
         ? await requestRemoteThreadBackfill(c.env, start.status)
         : (await findThreadRefresh(c.env.DB, start.status.id)).unwrapOr(undefined);
-  const limits = viewerId ? ContextLimits.authenticated : ContextLimits.anonymous;
-  const [ancestors, descendants] = await Promise.all([
-    listThreadAncestors(c.env.DB, identity.value, start, limits.ancestors),
-    listThreadDescendants(c.env.DB, identity.value, start, limits.descendants, limits.depth),
-  ]);
   if (ancestors.isErr()) {
     return jsonRepositoryError(c, ancestors.error.message);
   }
@@ -214,10 +220,10 @@ export const getV1StatusesByIdContext = async (
   const visibleDescendants = promoteSelfReplies(
     descendants.value.filter((reply) => visible.has(reply.node.status.id)),
   ).map((reply) => reply.node);
-  const documents = await statusDocumentsByIds(
+  const documents = await threadDocuments(
     c.env,
     identity.value,
-    [...visibleAncestors, ...visibleDescendants].map((node) => node.status.id),
+    [...visibleAncestors, ...visibleDescendants],
     viewerId,
   );
   if (documents.isErr()) {

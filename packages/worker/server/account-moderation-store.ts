@@ -22,7 +22,8 @@ import { queryTyped, runTypedBatch } from "./typed-sql";
  * `account_moderation.moderation`: a row exists only while the account is
  * silenced or suspended, so public surfaces can exclude it with one clause.
  */
-const StandingColumn = z
+/** The `moderation` column as an account's standing. */
+export const StandingColumn = z
   .union([z.literal("Silenced"), z.literal("Suspended")])
   .nullable()
   .transform((moderation): AccountStandingValue =>

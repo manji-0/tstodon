@@ -219,13 +219,10 @@ const senderFacts = async (
   policy: NotificationPolicy,
   input: DispositionInput,
   sender: Sender,
+  profile: Result<SenderProfile, RepositoryError>,
+  follows: Result<FollowFacts, RepositoryError>,
   localCreatedAt: string | undefined,
 ): Promise<Result<NotificationSender, RepositoryError>> => {
-  // Independent reads: one D1 round instead of one each.
-  const [profile, follows] = await Promise.all([
-    senderProfile(db, sender),
-    followFacts(db, input.recipientId, sender),
-  ]);
   if (profile.isErr()) {
     return err(profile.error);
   }
@@ -264,12 +261,18 @@ export const notificationDisposition = async (
   identity: InstanceIdentity,
   input: DispositionInput,
 ): Promise<Result<NotificationDisposition, RepositoryError>> => {
-  // The policy and the sender's account are read with the acceptance check,
-  // not after it: an accepted sender is rare, a serial round is not.
-  const [accepted, policy, account] = await Promise.all([
+  const actorUri = RemoteAccountId.decode(input.senderId);
+  const sender: Sender = actorUri.isOk()
+    ? { kind: "Remote", actorUri: actorUri.value }
+    : { kind: "Local", accountId: input.senderId };
+  // All read with the acceptance check, not after it: an accepted sender is
+  // rare, a serial round is not.
+  const [accepted, policy, account, profile, follows] = await Promise.all([
     isSenderAccepted(db, input.recipientId, input.senderId),
     findNotificationPolicy(db, input.recipientId),
-    findAccountById(db, input.senderId),
+    sender.kind === "Local" ? findAccountById(db, input.senderId) : ok(undefined),
+    senderProfile(db, sender),
+    followFacts(db, input.recipientId, sender),
   ]);
   if (accepted.isErr()) {
     return err(accepted.error);
@@ -283,15 +286,8 @@ export const notificationDisposition = async (
   if (account.isErr()) {
     return err(account.error);
   }
-  let sender: Sender;
-  if (account.value) {
-    sender = { kind: "Local", accountId: input.senderId };
-  } else {
-    const actorUri = RemoteAccountId.decode(input.senderId);
-    if (actorUri.isErr()) {
-      return ok("accept");
-    }
-    sender = { kind: "Remote", actorUri: actorUri.value };
+  if (sender.kind === "Local" && !account.value) {
+    return ok("accept");
   }
   const facts = await senderFacts(
     db,
@@ -299,6 +295,8 @@ export const notificationDisposition = async (
     policy.value,
     input,
     sender,
+    profile,
+    follows,
     account.value?.createdAt,
   );
   return facts.map((found) => NotificationPolicy.disposition(policy.value, found, Date.now()));

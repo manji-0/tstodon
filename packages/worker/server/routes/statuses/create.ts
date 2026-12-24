@@ -27,6 +27,7 @@ import {
   requireUser,
 } from "../../http";
 import { mastodonStatus } from "../../local-status-documents";
+import { findMentionedLocals } from "../../mention-resolve";
 import {
   mediaAttributesOf,
   mediaDescriptionsFit,
@@ -250,7 +251,7 @@ const postStatus = async (
   }
   const text = body.status ?? "";
   // Independent reads, judged below in the order the checks keep.
-  const [quoted, composeDefaultsResult, replyTo] = await Promise.all([
+  const [quoted, composeDefaultsResult, replyTo, mentionedLocals] = await Promise.all([
     resolveQuote(
       env,
       identity,
@@ -261,6 +262,7 @@ const postStatus = async (
     ),
     findComposeDefaults(env.DB, author.id),
     resolveReplyTo(env, body.in_reply_to_id?.trim() ?? "", author.id),
+    findMentionedLocals(env.DB, identity, text),
   ]);
   if (quoted.isErr()) {
     return err(quoted.error);
@@ -326,6 +328,7 @@ const postStatus = async (
   }
   const published = await publishLocalNote(env, identity, author, {
     ...note,
+    mentionedLocals,
     quote: quote ? { ...quote, inlineHtml: quote.inlineHtml ?? "" } : null,
   });
   if (published.isErr()) {

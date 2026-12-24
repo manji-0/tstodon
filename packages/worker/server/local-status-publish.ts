@@ -75,6 +75,8 @@ export type PublishNoteInput = Readonly<{
     quotedAuthor: QuotedAuthor;
     inlineHtml: string;
   }> | null;
+  /** The local accounts the text mentions, when already read. */
+  mentionedLocals?: Result<ReadonlyArray<LocalAccount>, RepositoryError>;
   /** Who may quote the new status; `null` keeps the account default. */
   quotePolicy: QuotePolicy | null;
 }>;
@@ -184,7 +186,7 @@ export const publishLocalNote = async (
     return err({ kind: "RepositoryError", message: "invalid status id" });
   }
   // Resolved before the note is written: its HTML links the mentions that resolve.
-  const resolved = await resolveMentions(env, identity, input.draft.text);
+  const resolved = await resolveMentions(env, identity, input.draft.text, input.mentionedLocals);
   if (resolved.isErr()) {
     return err(resolved.error);
   }
@@ -388,13 +390,13 @@ const announceLocalNote = async (
           addressed: new Set(mentionedAccounts.map((account) => account.id)),
         });
   };
+  const mentionsNotified = notifyMentioned();
   const [followersNotified, federated] = await Promise.all([
     notifyFollowers(),
     // The note, its media and its quote are already stored, so a failure to
     // read them back neither federates it without them nor fails it half
     // done: its `Create` is retried later (FED-14).
     federates ? readNoteObject(env, identity, user, note, "Create") : undefined,
-    notifyMentioned(),
   ]);
   // The note is stored: failing the publish now would leave it unfederated
   // and have the client post it again. The notifications are lost instead.
@@ -406,6 +408,9 @@ const announceLocalNote = async (
         error: followersNotified.error.message,
       }),
     );
+  }
+  if (!federated?.isOk()) {
+    await mentionsNotified;
   }
   if (federated?.isErr()) {
     console.error(
@@ -425,7 +430,10 @@ const announceLocalNote = async (
           user,
           "Create",
           noteCreateActivity(identity, user, federated.value.object),
-          { synchronizeFollowers: await synchronizesFollowers(env.DB, user.id, note.visibility) },
+          {
+            synchronizeFollowers: await synchronizesFollowers(env.DB, user.id, note.visibility),
+            after: mentionsNotified,
+          },
         );
   if (enqueued.isErr()) {
     return err(
