@@ -213,7 +213,20 @@ tstodon before (`d138b559`) and after (`37747dc7`), and cfwdon `9c7f503`, median
 | `POST status(tag+mention)`, no delay | 14.5 (12.9-15.9) | 14.2 (13.3-16.2) | 12.7 (11.7-14.7) |  7 → 6 |
 | `POST reblog`, 5 ms D1               | 55.9 (52.0-65.5) | 55.3 (51.7-67.0) | 66.7 (62.4-80.6) |  6 → 5 |
 
-The rounds show one fewer for the post, but it waits for two fewer: the last one counted is the notification's stream event, which starts as the response leaves. A boost takes no less time: its answer renders beside the `Announce`, and that render still takes two rounds, because it reads the boosted status again.
+The rounds show one fewer for the post, but it waits for two fewer: the last one counted is the notification's stream event, which starts as the response leaves. A boost takes no less time: its answer renders beside the `Announce`, and that render took two rounds, because it read the boosted status again. [The next change](#a-boost-renders-the-status-it-holds) removes that read.
+
+### A boost renders the status it holds
+
+A boost reads the boosted status to decide whether it may be boosted. The answer's render then read it again, and only after that what the status renders from. The request now hands the renderer the status it holds, local or remote (`held` of `mastodonStatus`), also when it answers the boost the account already has. `boost-render-reads.test.ts` checks that the status is read once and that the answer matches the boost fetched afterwards.
+
+tstodon before (`6680f4d3`) and after (`963f88bb`), and cfwdon `9c7f503`, medians (p10-p90) from interleaved builds, of 20 samples with the delay and 10 without. The answers have the same length before and after.
+
+| Request                 |       Before, ms |        After, ms |       cfwdon, ms |
+| ----------------------- | ---------------: | ---------------: | ---------------: |
+| `POST reblog`, 5 ms D1  | 52.3 (50.0-56.4) | 46.0 (44.2-48.3) | 65.1 (63.1-66.5) |
+| `POST reblog`, no delay | 12.4 (12.3-15.3) | 12.4 (11.7-14.6) | 10.9 (10.0-12.0) |
+
+The answer waits for five reads and writes in series instead of six: the token, the status, the checks, the insert, and the render beside the `Announce`. The benchmark's round count rises from 5 to 6 all the same. It counts a round when no other statement is running: the second read used to overlap the `Announce`, and the round now counted last is the notification's stream event, which starts as the response leaves.
 
 ## Changes on this branch
 
@@ -342,6 +355,5 @@ The remaining DO requests on writes are the rate limiter's exact buckets (one pe
 Next steps, in order of expected payoff:
 
 1. tstodon: move notification screening and insertion for favourites, boosts and follows after the response, as Mastodon does with its workers. Tests that read notifications right after the request would then need to wait for `waitUntil`. An undo sent right after the action could also run before the insert and leave a stale notification, so the insert has to check that the favourite, boost or follow still exists.
-2. tstodon: render a new boost from the boosted status the request already holds. The render reads it again, in a round the answer waits for.
-3. cfwdon: fill the boost-target embed preloads in `notifications/status_preload.rs` and `streaming_home_batch.rs`, which still look up local targets one by one.
-4. cfwdon: record deferred work's D1 time in its own bucket. It is currently charged to the next request on the isolate, which feeds the load-shed heuristic (see Caveats in cfwdon's `api-latency.md`, which is not in this repository).
+2. cfwdon: fill the boost-target embed preloads in `notifications/status_preload.rs` and `streaming_home_batch.rs`, which still look up local targets one by one.
+3. cfwdon: record deferred work's D1 time in its own bucket. It is currently charged to the next request on the isolate, which feeds the load-shed heuristic (see Caveats in cfwdon's `api-latency.md`, which is not in this repository).
