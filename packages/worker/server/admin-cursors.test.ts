@@ -1,4 +1,4 @@
-import { SELF } from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import { schemaResult } from "@tstodon/core";
@@ -54,9 +54,11 @@ describe("admin list cursors", () => {
     const firstPage = await list("?limit=2");
     expect(firstPage).toEqual(all.slice(0, 2));
     expect(await list(`?limit=2&max_id=${firstPage[1] ?? ""}`)).toEqual(all.slice(2, 4));
-    // since_id pages newer, newest first; min_id pages newer, oldest first.
+    // Both page newer and answer newest first, as `to_a_paginated_by_id`:
+    // since_id takes the newest accounts, min_id those just above the cursor.
     expect(await list(`?since_id=${all[2] ?? ""}`)).toEqual(all.slice(0, 2));
-    expect(await list(`?min_id=${all[2] ?? ""}`)).toEqual(all.slice(0, 2).toReversed());
+    expect(await list(`?min_id=${all[2] ?? ""}`)).toEqual(all.slice(0, 2));
+    expect(await list(`?limit=2&min_id=${all[3] ?? ""}`)).toEqual(all.slice(1, 3));
   });
 
   it("pages the admin domain block list by id", async () => {
@@ -82,7 +84,63 @@ describe("admin list cursors", () => {
     const page = await list("?limit=1");
     expect(page).toEqual([all[0]]);
     expect(await list(`?limit=1&max_id=${page[0] ?? ""}`)).toEqual([all[1]]);
-    expect(await list(`?min_id=${all[2] ?? ""}`)).toEqual(all.slice(0, 2).toReversed());
+    expect(await list(`?min_id=${all[2] ?? ""}`)).toEqual(all.slice(0, 2));
+  });
+
+  it("answers a min_id page of the other admin lists newest first", async () => {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO ip_blocks (id, ip, severity, created_at, updated_at)
+         SELECT value, '192.0.2.' || value || '/32', 'no_access', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         FROM json_each('["101","102","103","104"]')`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO email_domain_blocks (id, domain)
+         SELECT value, 'cursor-' || value || '.example' FROM json_each('["101","102","103","104"]')`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO canonical_email_blocks (id, canonical_email_hash)
+         SELECT value, 'cursor-hash-' || value FROM json_each('["101","102","103","104"]')`,
+      ),
+    ]);
+    const headers = await auth("cursor-min-id-admin@example.com", { admin: true });
+    for (const path of ["ip_blocks", "email_domain_blocks", "canonical_email_blocks"]) {
+      const page = await json(`/api/v1/admin/${path}?limit=2&min_id=101`, { headers });
+      expect(page.status, path).toBe(200);
+      expect(
+        read(IdsSchema, page.body).map((row) => row.id),
+        path,
+      ).toEqual(["103", "102"]);
+    }
+  });
+
+  it("answers a min_id page of the admin report list newest first", async () => {
+    const target = await json("/api/v1/accounts/verify_credentials", {
+      headers: await auth("cursor-reported@example.com"),
+    });
+    const accountId = read(z.object({ id: z.string().min(1) }), target.body).id;
+    for (const name of ["a", "b", "c", "d"]) {
+      const filed = await json("/api/v1/reports", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(await auth(`cursor-reporter-${name}@example.com`)),
+        },
+        body: JSON.stringify({ account_id: accountId }),
+      });
+      expect(filed.status).toBe(200);
+    }
+    const headers = await auth("cursor-report-admin@example.com", { admin: true });
+    const list = async (query: string): Promise<string[]> => {
+      const page = await json(`/api/v1/admin/reports?target_account_id=${accountId}${query}`, {
+        headers,
+      });
+      expect(page.status).toBe(200);
+      return read(IdsSchema, page.body).map((row) => row.id);
+    };
+    const all = await list("");
+    expect(all).toHaveLength(4);
+    expect(await list(`&limit=2&min_id=${all[3] ?? ""}`)).toEqual(all.slice(1, 3));
   });
 
   it("pages the block list by the ids in its Link header", async () => {

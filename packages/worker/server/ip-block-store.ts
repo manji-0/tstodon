@@ -20,7 +20,7 @@ import {
   listIpBlocks as listIpBlocksSql,
   updateIpBlock as updateIpBlockSql,
 } from "./db/queries/ip-blocks";
-import { type IdCursor, idCursorFragment } from "./id-cursor";
+import { type IdCursor, idCursorFragment, newestFirst } from "./id-cursor";
 import { newEntityId } from "./ids";
 import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 
@@ -83,7 +83,7 @@ export const listIpBlockPage = async (
       sql`SELECT id, ip, severity, comment, created_at, expires_at
          FROM ip_blocks WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
     ).all();
-    return parseRows(IpBlockRowSchema, results).flatMap(blockFromRow);
+    return newestFirst(cursor, parseRows(IpBlockRowSchema, results).flatMap(blockFromRow));
   });
 
 export const findIpBlockById = async (
