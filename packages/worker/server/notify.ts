@@ -24,7 +24,7 @@ import {
 import type { Result } from "neverthrow";
 import { err, ok } from "neverthrow";
 import { listAdminAccountIds } from "./account-admin-store";
-import type { RepositoryError } from "./d1";
+import type { BesideWrites, RepositoryError } from "./d1";
 import type { FollowWrite } from "./follow-store";
 import { holdNotification, keepOutOfConversations } from "./notification-policy-store";
 import { findOutboundFollow } from "./outbound-follow-store";
@@ -40,6 +40,7 @@ import {
   findNotificationGroupBucket,
   insertNotification,
   insertNotificationOnce,
+  notificationInsert,
 } from "./notification-store";
 import { nowIso } from "./clock";
 import { enqueuePushDeliveries } from "./push-delivery";
@@ -261,7 +262,16 @@ const recordNotification = async (
   if (inserted.value === undefined) {
     return ok(undefined);
   }
-  const notificationId = inserted.value;
+  return announceRecorded(contracts, input, disposition, inserted.value);
+};
+
+/** Hold a notification just recorded as a request, or publish it. */
+const announceRecorded = async (
+  contracts: NotifyContracts,
+  input: NewNotification,
+  disposition: Exclude<NotificationPolicyAction, "drop">,
+  notificationId: string,
+): Promise<Result<void, RepositoryError>> => {
   if (disposition === "filter") {
     return contracts.holdNotification(notificationId, input);
   }
@@ -330,30 +340,68 @@ export const notifyAccount = (
 ): Promise<Result<void, RepositoryError>> =>
   deliverNotification(notifyContracts(env), input, mentionedPost);
 
-/** A notification already decided, for {@link recordJudged}. */
+/** A notification already decided, for {@link recordJudged} or {@link judgedWrites}. */
 export type JudgedNotification = Readonly<{
   input: NewNotification;
   verdict: Result<NotificationVerdict, RepositoryError>;
 }>;
 
 /**
- * Decide a notification ahead of recording it ({@link recordJudged}), beside
- * the write it tells of. Only for a write that changes none of the checks: a
- * new status does (its thread, its mentions), a new follow does not, as the
- * policy counts a follower only after three days.
+ * Decide a notification ahead of recording it. Beside the write it tells of
+ * only when that changes none of the checks: a new status does (its thread,
+ * its mentions), a new follow does not, as the policy counts a follower only
+ * after three days.
  */
 export const judgeAhead = async (
   env: Env,
   input: NewNotification,
+  mentionedPost?: MentionedPost,
 ): Promise<JudgedNotification> => ({
   input,
-  verdict: await judgeNotification(notifyContracts(env), input),
+  verdict: await judgeNotification(notifyContracts(env), input, mentionedPost),
 });
 
 export const recordJudged = (
   env: Env,
   { input, verdict }: JudgedNotification,
 ): Promise<Result<void, RepositoryError>> => applyVerdict(notifyContracts(env), input, verdict);
+
+/**
+ * What recording `judged` writes, to go in the batch of a write that follows.
+ * When that batch fails, each is recorded on its own instead, once: a batch
+ * whose answer was lost may have stored it. A notification that cannot be
+ * recorded is lost, as it is for the callers that ignore {@link recordJudged}.
+ */
+export const judgedWrites = (env: Env, judged: ReadonlyArray<JudgedNotification>): BesideWrites => {
+  const contracts = notifyContracts(env);
+  const inserts = judged.flatMap(({ input, verdict }) =>
+    verdict.isOk() && verdict.value.kind === "Recorded"
+      ? [
+          {
+            input,
+            disposition: verdict.value.disposition,
+            ...notificationInsert(env.DB, input, verdict.value.groupKey),
+          },
+        ]
+      : [],
+  );
+  const recorded = new Set(inserts.map(({ input }) => input));
+  return {
+    statements: inserts.map(({ statement }) => statement),
+    settle: async (stored) => {
+      if (stored) {
+        for (const { input, disposition, id } of inserts) {
+          await announceRecorded(contracts, input, disposition, id);
+        }
+      }
+      for (const { input, verdict } of judged) {
+        if (!stored || !recorded.has(input)) {
+          await applyVerdict(recordingOnce(env, contracts), input, verdict);
+        }
+      }
+    },
+  };
+};
 
 /**
  * The `MentionedPost` of a post that mentions `mentioned` (local account ids
@@ -536,6 +584,13 @@ export const notifyFromRemote = (
 ): Promise<Result<void, RepositoryError>> =>
   notifyAccount(env, remoteNotification(input), mentionedPost);
 
+/** `contracts` that record no notification the account already holds since `since`. */
+const recordingOnce = (env: Env, contracts: NotifyContracts, since?: string): NotifyContracts => ({
+  ...contracts,
+  insertNotification: (notification, groupKey) =>
+    insertNotificationOnce(env.DB, notification, groupKey, since),
+});
+
 /**
  * {@link notifyAccount}, unless the account already holds a notification of
  * this kind from this sender about this status, created at `since` or later
@@ -553,15 +608,7 @@ export const notifyAccountOnce = (
   since?: string,
   mentionedPost?: MentionedPost,
 ): Promise<Result<void, RepositoryError>> =>
-  deliverNotification(
-    {
-      ...notifyContracts(env),
-      insertNotification: (notification, groupKey) =>
-        insertNotificationOnce(env.DB, notification, groupKey, since),
-    },
-    input,
-    mentionedPost,
-  );
+  deliverNotification(recordingOnce(env, notifyContracts(env), since), input, mentionedPost);
 
 /** {@link notifyAccountOnce} for a notification from a remote actor. */
 export const notifyFromRemoteOnce = (

@@ -13,7 +13,7 @@ import {
 } from "@tstodon/domain";
 import type { SensitiveValue } from "@tstodon/core";
 import { err, ok, type Result } from "neverthrow";
-import type { RepositoryError } from "./d1";
+import type { BesideWrites, RepositoryError } from "./d1";
 import { deliveredActivity, resignedAfterRotation } from "./own-activity-signature";
 import { fetchDoubleKnocking, signInboxRequest } from "./http-signature";
 import { instanceActorKeyId, instanceActorKeys } from "./instance-actor";
@@ -49,25 +49,37 @@ export type EnqueueLocalActivityError =
  * Store `account`'s activity for its followers, Linked-Data-signed when
  * Mastodon would sign it ({@link deliveredActivity}), and queue the job that
  * lists their inboxes. With `synchronizeFollowers`, each POST carries a
- * `Collection-Synchronization` header (`synchronizesFollowers`). `after` is an
- * earlier write: the activity is signed beside it and stored once it is done.
+ * `Collection-Synchronization` header (`synchronizesFollowers`). `beside` are
+ * writes the activity is stored in one batch with; one of them that fails does
+ * not keep the activity from being stored. `allowHosts` is the federation
+ * allow list when the caller has read it.
  */
 export const enqueueLocalActivity = async (
   env: Env,
   account: LocalAccount,
   kind: string,
   payload: ApActivityDocumentJSON,
-  options: Readonly<{ synchronizeFollowers?: boolean; after?: Promise<unknown> }> = {},
+  options: Readonly<{
+    synchronizeFollowers?: boolean;
+    beside?: BesideWrites | undefined;
+    allowHosts?: ReadonlySet<string> | undefined;
+  }> = {},
 ): Promise<Result<void, EnqueueLocalActivityError>> => {
   const accountId = account.id;
-  const [signed] = await Promise.all([deliveredActivity(env, account, payload), options.after]);
-  const inserted = await insertOutboundActivity(env.DB, {
+  const { beside } = options;
+  const activity = {
     signer: { kind: "Account", accountId },
     kind,
-    payload: signed,
+    payload: await deliveredActivity(env, account, payload, options.allowHosts),
     audience: "Followers",
     synchronizeFollowers: options.synchronizeFollowers === true,
-  });
+  } as const satisfies Parameters<typeof insertOutboundActivity>[1];
+  const together = await insertOutboundActivity(env.DB, activity, beside?.statements);
+  const inserted =
+    together.isErr() && beside && beside.statements.length > 0
+      ? await insertOutboundActivity(env.DB, activity)
+      : together;
+  await beside?.settle(together.isOk());
   if (inserted.isErr()) {
     console.error(
       JSON.stringify({

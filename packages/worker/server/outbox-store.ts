@@ -192,6 +192,8 @@ export const insertOutboundActivity = async (
     /** Each POST carries a `Collection-Synchronization` header (FEP-8fcf). */
     synchronizeFollowers?: boolean;
   },
+  /** Other writes to store in the same batch, before the activity. */
+  beside: ReadonlyArray<D1PreparedStatement> = [],
 ): Promise<Result<OutboundActivityRow, RepositoryError>> => {
   const accountId = input.signer.kind === "Account" ? input.signer.accountId : null;
   const id = newEntityId();
@@ -201,6 +203,7 @@ export const insertOutboundActivity = async (
     input.audience === "Followers" ? OutboxDelivery.queued() : { kind: "Expanded" },
   );
   const batched = await runD1Batch(db, [
+    ...beside,
     d1PrepareTyped(
       db,
       insertOutboundActivitySql(

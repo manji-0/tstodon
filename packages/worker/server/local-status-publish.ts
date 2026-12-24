@@ -19,7 +19,7 @@ import {
 } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { nowInstant } from "./clock";
-import type { RepositoryError } from "./d1";
+import { type RepositoryError, storeAlone } from "./d1";
 import { enqueueLocalActivity } from "./delivery";
 import { synchronizesFollowers } from "./followers-synchronization";
 import { formatPostText } from "./html";
@@ -30,7 +30,8 @@ import { mentionLinks, type ResolvedMentions, resolveMentions } from "./mention-
 import { noteCreateActivity } from "./activitypub";
 import { readNoteObject, requestQuoteApproval } from "./local-note-object";
 import { deferStatusActivity } from "./pending-status-federation";
-import { mentionedPost, notifyAccount } from "./notify";
+import { judgeAhead, judgedWrites, mentionedPost, notifyAccount } from "./notify";
+import { federationAllowHosts } from "./runtime-config";
 import { schedulePollEnd } from "./poll-expiry";
 import { insertPoll } from "./poll-store";
 import { extractFirstUrl, startLinkCard } from "./link-card";
@@ -335,7 +336,8 @@ export const publishLocalNote = async (
  * Tell others of a stored note: the notifications of the accounts it
  * mentions, the queued ones of `notify` followers, and the ActivityPub
  * `Create`, with a `QuoteRequest` under `quoteRequestUri` to a remote quoted
- * author. The writes run one after another; the reads beside them.
+ * author. The reads run at once; the mentions' notifications and the `Create`
+ * are then stored in one batch.
  */
 const announceLocalNote = async (
   env: Env,
@@ -363,18 +365,17 @@ const announceLocalNote = async (
     remoteMentions.length === 0 &&
     quotedAuthor?.kind !== "Remote"
   );
-  const notifyMentioned = async (): Promise<void> => {
-    for (const mentioned of mentionedAccounts) {
-      if (mentioned.id === user.id) {
-        continue;
-      }
-      await notifyAccount(
-        env,
-        { accountId: mentioned.id, fromAccountId: user.id, kind: "mention", statusId: note.id },
-        post,
-      );
-    }
-  };
+  const judgeMentions = Promise.all(
+    mentionedAccounts
+      .filter((mentioned) => mentioned.id !== user.id)
+      .map((mentioned) =>
+        judgeAhead(
+          env,
+          { accountId: mentioned.id, fromAccountId: user.id, kind: "mention", statusId: note.id },
+          post,
+        ),
+      ),
+  );
   // Followers who asked for notifications on this account's posts get a
   // `status` notification when the note reaches their home, from queued
   // jobs a page of followers at a time. The notification policy still
@@ -390,9 +391,11 @@ const announceLocalNote = async (
           addressed: new Set(mentionedAccounts.map((account) => account.id)),
         });
   };
-  const mentionsNotified = notifyMentioned();
-  const [followersNotified, federated] = await Promise.all([
+  const [judged, followersNotified, allowHosts, federated] = await Promise.all([
+    judgeMentions,
     notifyFollowers(),
+    // What signing the `Create` asks (`deliveredActivity`), of a note it signs.
+    federates && !Visibility.isRestricted(note.visibility) ? federationAllowHosts(env) : undefined,
     // The note, its media and its quote are already stored, so a failure to
     // read them back neither federates it without them nor fails it half
     // done: its `Create` is retried later (FED-14).
@@ -409,8 +412,10 @@ const announceLocalNote = async (
       }),
     );
   }
+  // Stored in one batch with the `Create`, when there is one.
+  const mentionWrites = judgedWrites(env, judged);
   if (!federated?.isOk()) {
-    await mentionsNotified;
+    await storeAlone(env.DB, mentionWrites);
   }
   if (federated?.isErr()) {
     console.error(
@@ -432,7 +437,8 @@ const announceLocalNote = async (
           noteCreateActivity(identity, user, federated.value.object),
           {
             synchronizeFollowers: await synchronizesFollowers(env.DB, user.id, note.visibility),
-            after: mentionsNotified,
+            beside: mentionWrites,
+            allowHosts,
           },
         );
   if (enqueued.isErr()) {

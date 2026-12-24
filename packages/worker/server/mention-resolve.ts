@@ -1,15 +1,15 @@
 import { CoveredHosts, Hostname, InstanceIdentity, RemoteActor } from "@tstodon/domain";
 import type { LocalAccount } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
-import { findAccountsByIds, findAccountsByUsernames } from "./account-store";
+import { findAccountsByUsernames } from "./account-store";
 import type { RepositoryError } from "./d1";
 import type { NoteMention } from "./activitypub";
-import { listStatusMentions } from "./mention-store";
+import { findMentionedAccounts, listStatusMentions } from "./mention-store";
 import { suspendedDomains } from "./admin-domain-block-store";
 import { mentionUsernames, remoteMentionHandles, type PostMention } from "./html";
 import { resolveRemoteActorByHandle } from "./remote-actor-fetch";
 import { queueRemoteActorPurge } from "./remote-actor-purge";
-import { findRemoteActorsByHandles, findRemoteActorsByUris } from "./remote-actor-store";
+import { findMentionedRemoteActors, findRemoteActorsByHandles } from "./remote-actor-store";
 import { allowListAdmits, federationAllowHosts } from "./runtime-config";
 import { instanceActorFetchSigner } from "./instance-actor";
 import { RemoteAccountId } from "./remote-account-id";
@@ -184,54 +184,27 @@ export const loadNoteMentions = async (
   db: D1Database,
   identity: InstanceIdentity,
   statusId: string,
-): Promise<ReadonlyArray<NoteMention>> => {
-  const mentions = await listStatusMentions(db, [statusId]);
-  const entry = mentions.isOk() ? mentions.value.get(statusId) : undefined;
-  if (!entry) {
-    return [];
-  }
-  const [accounts, actors] = await Promise.all([
-    findAccountsByIds(db, entry.accountIds),
-    findRemoteActorsByUris(db, entry.actorUris),
-  ]);
-  return [
-    ...(accounts.isOk() ? [...accounts.value.values()] : []).map((account) => ({
-      href: InstanceIdentity.actorUrl(identity, account.username),
-      name: `@${account.username}@${identity.domain}`,
-    })),
-    ...(actors.isOk() ? [...actors.value.values()] : []).map((actor) => ({
-      href: actor.actorUri,
-      name: `@${actor.username}@${actor.domain}`,
-    })),
-  ];
-};
+): Promise<ReadonlyArray<NoteMention>> =>
+  (await loadNotesMentions(db, identity, [statusId])).get(statusId) ?? [];
 
 /**
  * {@link loadNoteMentions} for several notes, keyed by note id, in four
- * statements. The accounts and actors of all the notes are read at once;
- * each note lists its own in the order the read gives them, as its own read
- * would.
+ * statements read at once. Each note lists its own accounts and actors in the
+ * order the read of all of them gives, as its own read would.
  */
 export const loadNotesMentions = async (
   db: D1Database,
   identity: InstanceIdentity,
   statusIds: ReadonlyArray<string>,
 ): Promise<ReadonlyMap<string, ReadonlyArray<NoteMention>>> => {
-  const mentions = await listStatusMentions(db, statusIds);
+  const [mentions, accounts, actors] = await Promise.all([
+    listStatusMentions(db, statusIds),
+    findMentionedAccounts(db, statusIds),
+    findMentionedRemoteActors(db, statusIds),
+  ]);
   if (mentions.isErr()) {
     return new Map();
   }
-  const entries = [...mentions.value.values()];
-  const [accounts, actors] = await Promise.all([
-    findAccountsByIds(
-      db,
-      entries.flatMap((entry) => entry.accountIds),
-    ),
-    findRemoteActorsByUris(
-      db,
-      entries.flatMap((entry) => entry.actorUris),
-    ),
-  ]);
   return new Map(
     [...mentions.value].map(([statusId, entry]) => {
       const accountIds = new Set(entry.accountIds);

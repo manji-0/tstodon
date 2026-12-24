@@ -55,7 +55,7 @@ import { mastodonRemoteStatuses } from "../../remote-status-documents";
 import { statusDocumentsByIds } from "../../status-documents";
 
 import { assertNever, InstanceLimits, warmSchemas } from "@tstodon/core";
-import { parseInstanceIdentity } from "../../runtime-config";
+import { federationAllowHosts, parseInstanceIdentity } from "../../runtime-config";
 import {
   bookmarkStatus,
   favouriteStatus,
@@ -64,7 +64,7 @@ import {
   unbookmarkStatus,
   unfavouriteStatus,
 } from "../../status-interaction-store";
-import { type JudgedNotification, judgeAhead, recordJudged } from "../../notify";
+import { type JudgedNotification, judgeAhead, judgedWrites, recordJudged } from "../../notify";
 import {
   countPinnedStatuses,
   isStatusPinned,
@@ -533,9 +533,10 @@ const publishBoost = async (
   objectRef: ActivityObjectRef,
   reblog: LocalReblog,
 ): Promise<Result<ApiStatusJSON, ApiRefusal>> => {
-  const [inserted, judged] = await Promise.all([
+  const [inserted, judged, allowHosts] = await Promise.all([
     insertLocalReblog(env.DB, reblog),
     judgeForAuthor(env, booster, target, "reblog"),
+    federationAllowHosts(env),
   ]);
   if (inserted.isErr()) {
     return err(ApiRefusal.repository(inserted.error.message));
@@ -543,7 +544,7 @@ const publishBoost = async (
   // The answer only reads, so it renders while the boost is announced.
   const [document, announced] = await Promise.all([
     mastodonStatus(env, identity, reblog, booster.id, StatusAuthors.any),
-    announceBoost(env, identity, booster, objectRef, reblog, judged),
+    announceBoost(env, identity, booster, objectRef, reblog, judged, allowHosts),
   ]);
   if (announced.isErr()) {
     return err(announced.error);
@@ -573,6 +574,7 @@ const announceBoost = async (
   objectRef: ActivityObjectRef,
   reblog: LocalReblog,
   judged: JudgedNotification | undefined,
+  allowHosts: ReadonlySet<string>,
 ): Promise<Result<void, ApiRefusal>> => {
   const enqueued = await enqueueLocalActivity(
     env,
@@ -581,7 +583,8 @@ const announceBoost = async (
     announceActivity(identity, booster, reblog, objectRef),
     {
       synchronizeFollowers: await synchronizesFollowers(env.DB, booster.id, reblog.visibility),
-      ...(judged ? { after: recordJudged(env, judged) } : {}),
+      beside: judged && judgedWrites(env, [judged]),
+      allowHosts,
     },
   );
   if (enqueued.isErr()) {

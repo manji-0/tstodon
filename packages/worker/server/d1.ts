@@ -154,6 +154,19 @@ export const runD1Batch = (
   return runD1(() => db.batch([...statements]));
 };
 
+/**
+ * Writes that can go in another write's batch, and what follows them:
+ * `settle` is called once, with whether they were stored.
+ */
+export type BesideWrites = Readonly<{
+  statements: ReadonlyArray<D1PreparedStatement>;
+  settle: (stored: boolean) => Promise<void>;
+}>;
+
+/** Store {@link BesideWrites} that found no other write to go with. */
+export const storeAlone = async (db: D1Database, writes: BesideWrites): Promise<void> =>
+  writes.settle((await runD1Batch(db, writes.statements)).isOk());
+
 /** Split a large statement list into chunks and run each via `runD1Batch`. */
 export const runD1BatchChunked = async (
   db: D1Database,

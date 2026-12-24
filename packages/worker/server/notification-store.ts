@@ -125,14 +125,16 @@ export const insertNotificationOnce = async (
   });
 };
 
-export const insertNotification = async (
+/** The insert of a new notification under `id`, for {@link insertNotification} or another write's batch. */
+export const notificationInsert = (
   db: D1Database,
   input: NewNotification,
   groupKey: string | undefined,
-): Promise<Result<string, RepositoryError>> => {
+): Readonly<{ id: string; statement: D1PreparedStatement }> => {
   const id = newEntityId();
-  const written = await runD1(async () => {
-    await runTyped(
+  return {
+    id,
+    statement: d1PrepareTyped(
       db,
       insertNotificationSql(
         id,
@@ -150,7 +152,18 @@ export const insertNotification = async (
         input.collectionItemId ?? null,
         input.remoteCollectionId ?? null,
       ),
-    );
+    ),
+  };
+};
+
+export const insertNotification = async (
+  db: D1Database,
+  input: NewNotification,
+  groupKey: string | undefined,
+): Promise<Result<string, RepositoryError>> => {
+  const { id, statement } = notificationInsert(db, input, groupKey);
+  const written = await runD1(async () => {
+    await statement.run();
   });
   if (written.isErr()) {
     return err(written.error);
