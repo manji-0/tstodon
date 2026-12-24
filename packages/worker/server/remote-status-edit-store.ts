@@ -5,7 +5,7 @@ import { type RepositoryError, runD1 } from "./d1";
 import {
   insertRemoteStatusEdit as insertRemoteStatusEditSql,
   listRemoteStatusEditSnapshots as listRemoteStatusEditSnapshotsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-status-edits";
 import { newEntityId } from "./ids";
 import { d1PrepareTyped, queryTyped } from "./typed-sql";
 

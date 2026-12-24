@@ -11,7 +11,7 @@ import {
   listPushSubscriptions as listPushSubscriptionsSql,
   updatePushSubscriptionData as updatePushSubscriptionDataSql,
   upsertPushSubscription as upsertPushSubscriptionSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/push-subscriptions";
 
 /** Mastodon's `data[alerts][...]` keys, in the order the entity reports them. */
 export const PUSH_ALERT_KEYS = [

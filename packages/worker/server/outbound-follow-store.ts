@@ -19,7 +19,7 @@ import {
   rejectOutboundFollow as rejectOutboundFollowSql,
   revokeOutboundFollow as revokeOutboundFollowSql,
   updateOutboundFollowOptions as updateOutboundFollowOptionsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/outbound-follows";
 
 const FollowActivityIdRow = z.object({ follow_activity_id: z.string() });
 const ActorUriRow = z.object({ actor_uri: z.string() });

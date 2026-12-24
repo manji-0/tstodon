@@ -1,7 +1,10 @@
+import { inJsonList, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { ImageDimensions } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
-import { jsonStringArray, runD1, sqlInJsonEach, type RepositoryError } from "./d1";
+import { jsonStringArray, runD1, type RepositoryError } from "./d1";
 import { queryTyped, runTyped } from "./typed-sql";
 import { nowIso } from "./clock";
 import { parseRows } from "./d1";
@@ -12,7 +15,7 @@ import {
   insertMedia as insertMediaSql,
   updateMediaMetadata as updateMediaMetadataSql,
   updateMediaThumbnail as updateMediaThumbnailSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/media-attachments";
 
 const IdRow = z.object({ id: z.string() });
 
@@ -102,7 +105,6 @@ export const insertMedia = async (
       blurhash: (input.thumbnail ?? input.image)?.blurhash ?? null,
       thumbnail_content_type: input.thumbnail?.contentType ?? null,
     };
-    // Prisma 7 exposes TypedSQL writes through $queryRawTyped (no $executeRawTyped yet).
     await runTyped(
       db,
       insertMediaSql(
@@ -148,7 +150,6 @@ export const findMediaById = async (
     return rows[0];
   });
 
-/** Dynamic IN arity stays on D1 prepare until fixed-arity TypedSQL variants land. */
 export const findMediaByIds = async (
   db: D1Database,
   ids: ReadonlyArray<string>,
@@ -158,14 +159,30 @@ export const findMediaByIds = async (
     return ok(new Map<string, MediaRow>());
   }
   const queried = await runD1(() =>
-    db
-      .prepare(
-        `SELECT id, account_id, status_id, object_key, content_type, created_at, description, focus_x, focus_y,
-           width, height, preview_object_key, preview_width, preview_height, blurhash, thumbnail_content_type
-         FROM media_attachments WHERE id ${sqlInJsonEach()}`,
-      )
-      .bind(jsonStringArray(unique))
-      .all(),
+    d1PrepareTyped(
+      db,
+      qb
+        .select({
+          id: t.mediaAttachments.id,
+          account_id: t.mediaAttachments.accountId,
+          status_id: t.mediaAttachments.statusId,
+          object_key: t.mediaAttachments.objectKey,
+          content_type: t.mediaAttachments.contentType,
+          created_at: t.mediaAttachments.createdAt,
+          description: t.mediaAttachments.description,
+          focus_x: t.mediaAttachments.focusX,
+          focus_y: t.mediaAttachments.focusY,
+          width: t.mediaAttachments.width,
+          height: t.mediaAttachments.height,
+          preview_object_key: t.mediaAttachments.previewObjectKey,
+          preview_width: t.mediaAttachments.previewWidth,
+          preview_height: t.mediaAttachments.previewHeight,
+          blurhash: t.mediaAttachments.blurhash,
+          thumbnail_content_type: t.mediaAttachments.thumbnailContentType,
+        })
+        .from(t.mediaAttachments)
+        .where(inJsonList(t.mediaAttachments.id, jsonStringArray(unique))),
+    ).all(),
   );
   if (queried.isErr()) {
     return err(queried.error);

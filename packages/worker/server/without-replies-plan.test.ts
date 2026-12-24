@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { z } from "zod";
 import { listActorRemoteStatuses, listPublicRemoteStatuses } from "./remote-status-timeline-store";
 import {
@@ -32,7 +33,7 @@ const planOf = async (table: string, run: () => Promise<unknown>): Promise<strin
   });
   await run();
   vi.restoreAllMocks();
-  const first = sent.find(({ sql }) => new RegExp(`FROM ${table}\\b`).test(sql));
+  const first = sent.find(({ sql }) => new RegExp(`FROM ${table}\\b`).test(plainSql(sql)));
   if (first === undefined) {
     throw new Error(`no statement read ${table}`);
   }

@@ -1,3 +1,7 @@
+import { asc, sql, type SQL } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import {
   AccessEmail,
   AccountId,
@@ -6,19 +10,18 @@ import {
   Username,
   Visibility,
 } from "@tstodon/domain";
+import type { Statement } from "./db/builder";
 import { schemaResult, Sensitive, type SensitiveValue, warmSchemas } from "@tstodon/core";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
 import { jsonStringArray, okValues, parseRows, type RepositoryError, runD1 } from "./d1";
-import { queryTyped, runTyped, runTypedBatch, type TypedSqlLike } from "./typed-sql";
+import { queryTyped, runTyped, runTypedBatch } from "./typed-sql";
 import { quotePolicyFromSql, quotePolicySql, visibilitySql } from "./sql-enums";
 import {
   countAccounts as countAccountsSql,
   countSearchAccounts as countSearchAccountsSql,
   deleteAccount as deleteAccountSql,
-  findDeletedAccountName as findDeletedAccountNameSql,
-  recordDeletedAccountName as recordDeletedAccountNameSql,
   findAccountByAuthUserId as findAccountByAuthUserIdSql,
   findAccountByEmail as findAccountByEmailSql,
   findAccountById as findAccountByIdSql,
@@ -33,7 +36,11 @@ import {
   searchFollowedAccounts as searchFollowedAccountsSql,
   setAccountLocked as setAccountLockedSql,
   updateAccountProfile as updateAccountProfileSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/accounts";
+import {
+  findDeletedAccountName as findDeletedAccountNameSql,
+  recordDeletedAccountName as recordDeletedAccountNameSql,
+} from "./db/queries/deleted-account-names";
 import { type AdminAccountFilters } from "./account-admin-store";
 
 const CountRow = z.object({ count: z.union([z.number(), z.bigint()]) });
@@ -263,18 +270,17 @@ export const insertFirstAccount = async (
   account: LocalAccount,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const result = await db
-      .prepare(
-        `INSERT INTO accounts (
+    const values = insertValues(account).map((value) => sql`${value}`);
+    const result = await d1PrepareTyped(
+      db,
+      sql`INSERT INTO accounts (
            id, username, access_email, display_name, locked,
            default_post_visibility, default_quote_policy,
            public_key_pem, private_key_jwk, created_at, updated_at, bio_text
          )
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         SELECT ${sql.join(values, sql`, `)}
          WHERE NOT EXISTS (SELECT 1 FROM accounts)`,
-      )
-      .bind(...insertValues(account))
-      .run();
+    ).run();
     return result.meta.changes === 1;
   });
 
@@ -292,16 +298,18 @@ export const findOwnerAccountId = async (
   db: D1Database,
 ): Promise<Result<string | undefined, RepositoryError>> =>
   runD1(async () => {
-    const result = await db
-      .prepare(
-        `SELECT a.id FROM accounts a
-         WHERE NOT EXISTS (
+    const result = await d1PrepareTyped(
+      db,
+      qb
+        .select({ id: t.accounts.id })
+        .from(t.accounts)
+        .where(sql`NOT EXISTS (
            SELECT 1 FROM account_moderation m
-           WHERE m.account_id = a.id AND m.moderation = 'Suspended'
-         )
-         ORDER BY a.created_at, a.id LIMIT 1`,
-      )
-      .all();
+           WHERE m.account_id = ${t.accounts.id} AND m.moderation = 'Suspended'
+         )`)
+        .orderBy(asc(t.accounts.createdAt), asc(t.accounts.id))
+        .limit(1),
+    ).all();
     return parseRows(IdRow, result.results)[0]?.id;
   });
 
@@ -348,7 +356,7 @@ export const setAccountLocked = async (
 export const deleteAccount = async (
   db: D1Database,
   id: string,
-  alongside: ReadonlyArray<TypedSqlLike> = [],
+  alongside: ReadonlyArray<Statement> = [],
 ): Promise<Result<boolean, RepositoryError>> =>
   (
     await runTypedBatch(db, [
@@ -367,14 +375,14 @@ export const isDeletedAccountName = async (
     async () => (await queryTyped(db, findDeletedAccountNameSql(username), UsernameRow)).length > 0,
   );
 
-export const STATUS_SQL: Readonly<Record<AdminAccountFilters["status"], string>> = {
-  all: "1",
-  active: `id NOT IN (SELECT account_id FROM account_moderation WHERE moderation = 'Suspended')`,
-  pending: "id IN (SELECT account_id FROM account_flags WHERE pending <> 0)",
-  disabled: "id IN (SELECT account_id FROM account_flags WHERE disabled <> 0)",
-  silenced: `id IN (SELECT account_id FROM account_moderation WHERE moderation = 'Silenced')`,
-  suspended: `id IN (SELECT account_id FROM account_moderation WHERE moderation = 'Suspended')`,
-  sensitized: "id IN (SELECT account_id FROM account_flags WHERE sensitized <> 0)",
+export const STATUS_SQL: Readonly<Record<AdminAccountFilters["status"], SQL>> = {
+  all: sql`1`,
+  active: sql`id NOT IN (SELECT account_id FROM account_moderation WHERE moderation = 'Suspended')`,
+  pending: sql`id IN (SELECT account_id FROM account_flags WHERE pending <> 0)`,
+  disabled: sql`id IN (SELECT account_id FROM account_flags WHERE disabled <> 0)`,
+  silenced: sql`id IN (SELECT account_id FROM account_moderation WHERE moderation = 'Silenced')`,
+  suspended: sql`id IN (SELECT account_id FROM account_moderation WHERE moderation = 'Suspended')`,
+  sensitized: sql`id IN (SELECT account_id FROM account_flags WHERE sensitized <> 0)`,
 };
 
 export const findAccountByIdOrUsername = async (

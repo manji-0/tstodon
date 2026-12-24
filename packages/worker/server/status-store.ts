@@ -1,3 +1,6 @@
+import { and, eq, type SQL, sql } from "drizzle-orm";
+import { jsonValues, literal, qb } from "./db/builder";
+import * as t from "./db/schema";
 import { extractHashtags, schemaResult, warmSchemas } from "@tstodon/core";
 import {
   AccountId,
@@ -24,7 +27,6 @@ import {
   type RepositoryError,
   runD1,
   runD1Batch,
-  sqlInJsonEach,
   type StoredRowInvalid,
 } from "./d1";
 import { parseJsonColumn } from "./json-column";
@@ -33,32 +35,35 @@ import { deletedMediaObjectKeys } from "./media-store";
 import { visibilitySql } from "./sql-enums";
 import { indexLocalStatusTags, recordTagNames, searchableTagNames } from "./hashtags";
 import { d1PrepareTyped, queryTyped, runTyped, runTypedBatch } from "./typed-sql";
+import { deleteLocalStatusTags as deleteLocalStatusTagsSql } from "./db/queries/local-status-tags";
 import {
   attachMediaToStatus as attachMediaToStatusSql,
+  deleteStatusMedia as deleteStatusMediaSql,
+  detachStatusMedia as detachStatusMediaSql,
+  listMediaIdsForStatus as listMediaIdsForStatusSql,
+} from "./db/queries/media-attachments";
+import {
   countStatuses as countStatusesSql,
   deleteLocalBoostsOfOwned as deleteLocalBoostsOfOwnedSql,
-  deleteLocalStatusTags as deleteLocalStatusTagsSql,
   deleteReblogOf as deleteReblogOfSql,
-  deleteStatusMedia as deleteStatusMediaSql,
   deleteStatusOwned as deleteStatusOwnedSql,
-  detachStatusMedia as detachStatusMediaSql,
   findLocalReblog as findLocalReblogSql,
   findStatusById as findStatusByIdSql,
   insertLocalNote as insertLocalNoteSql,
   insertLocalReblog as insertLocalReblogSql,
-  listMediaIdsForStatus as listMediaIdsForStatusSql,
   listStatusReplyLinks as listStatusReplyLinksSql,
   listStatusReplyUris as listStatusReplyUrisSql,
   setStatusReplyUri as setStatusReplyUriSql,
   updateLocalNote as updateLocalNoteSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/statuses";
 
 const NullableIdRow = z.object({ id: z.string().nullable() });
 const IdInReplyToUriRow = z.object({ id: z.string(), in_reply_to_uri: z.string() });
 const IdRow = z.object({ id: z.string() });
 const MediaRow = z.object({ status_id: z.string(), id: z.string() });
 /** The media ids of the statuses in a JSON id array, in attachment order. */
-const STATUS_MEDIA_IDS_SQL = `SELECT status_id, id FROM media_attachments WHERE status_id ${sqlInJsonEach()} ORDER BY position`;
+const statusMediaIdsSql = (idsJson: string): SQL =>
+  sql`SELECT status_id, id FROM media_attachments WHERE status_id IN ${jsonValues(idsJson)} ORDER BY position`;
 const CountRow = z.object({ count: z.union([z.number(), z.bigint()]) });
 
 export const StatusRowSchema = z.object({
@@ -85,7 +90,7 @@ export type StatusRow = z.infer<typeof StatusRowSchema>;
 
 export const STATUS_SELECT = `id, account_id, kind, reblog_of_id, reblog_of_remote_id, in_reply_to_id, content_text, COALESCE(content_html, '') AS content_html, visibility, sensitive, COALESCE(spoiler_text, '') AS spoiler_text, language, created_at, updated_at, poll_id`;
 
-export const statusSelect = STATUS_SELECT;
+export const statusSelect = sql.raw(STATUS_SELECT);
 
 /**
  * {@link STATUS_SELECT} with each status's media ids in attachment order, so
@@ -93,7 +98,7 @@ export const statusSelect = STATUS_SELECT;
  * sorts by an index or sorts few rows: SQLite works out the columns of every
  * row it sorts.
  */
-export const STATUS_PAGE_SELECT = `${STATUS_SELECT}, (SELECT json_group_array(media.id) FROM (
+export const STATUS_PAGE_SELECT = sql`${sql.raw(STATUS_SELECT)}, (SELECT json_group_array(media.id) FROM (
   SELECT id FROM media_attachments WHERE status_id = statuses.id ORDER BY position
 ) media) AS media_ids_json`;
 
@@ -228,8 +233,11 @@ export const findStatusesByIds = async (
   const idsJson = jsonStringArray(unique);
   // The statuses and their media ids in one round trip.
   const batched = await runD1Batch(db, [
-    db.prepare(`SELECT ${statusSelect} FROM statuses WHERE id ${sqlInJsonEach()}`).bind(idsJson),
-    db.prepare(STATUS_MEDIA_IDS_SQL).bind(idsJson),
+    d1PrepareTyped(
+      db,
+      sql`SELECT ${statusSelect} FROM statuses WHERE id IN ${jsonValues(idsJson)}`,
+    ),
+    d1PrepareTyped(db, statusMediaIdsSql(idsJson)),
   ]);
   if (batched.isErr()) {
     return err(batched.error);
@@ -506,12 +514,19 @@ export const setNoteSensitive = async (
   sensitive: boolean,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const changed = await db
-      .prepare(
-        "UPDATE statuses SET sensitive = ? WHERE id = ? AND account_id = ? AND kind = 'LocalNote'",
-      )
-      .bind(sensitive ? 1 : 0, id, accountId)
-      .run();
+    const changed = await d1PrepareTyped(
+      db,
+      qb
+        .update(t.statuses)
+        .set({ sensitive: sensitive ? 1 : 0 })
+        .where(
+          and(
+            eq(t.statuses.id, id),
+            eq(t.statuses.accountId, accountId),
+            eq(t.statuses.kind, literal("LocalNote")),
+          ),
+        ),
+    ).run();
     return changed.meta.changes > 0;
   });
 
@@ -548,10 +563,10 @@ export const hydrateStatusRows = async (
   if (statusRows.every((row) => row.media_ids_json !== undefined)) {
     return okValues(statusRows.map((row) => statusFromRow(row, pageMediaIds(row))));
   }
-  const { results } = await db
-    .prepare(STATUS_MEDIA_IDS_SQL)
-    .bind(jsonStringArray(statusRows.map((row) => row.id)))
-    .all();
+  const { results } = await d1PrepareTyped(
+    db,
+    statusMediaIdsSql(jsonStringArray(statusRows.map((row) => row.id))),
+  ).all();
   return statusesWithMedia(statusRows, results);
 };
 

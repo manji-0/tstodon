@@ -3,7 +3,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
 import { jsonStringArray, type RepositoryError, runD1 } from "./d1";
-import { listQuoteFilterRelationsJson } from "./generated/prisma/sql";
+import { listQuoteFilterRelationsJson } from "./db/queries/blocks";
 import type { QuotedStatusAccess } from "./quote-document";
 import { queryTyped } from "./typed-sql";
 import { viewableStatusIds } from "./visibility-guard";

@@ -1,3 +1,4 @@
+import { type SQL, sql } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import { schemaResult } from "@tstodon/core";
 import type { RepositoryError } from "@tstodon/domain";
@@ -91,31 +92,27 @@ export const D1_BATCH_CHUNK_SIZE = 100;
 
 /**
  * Cloudflare D1 (SQLite) rejects statements with more than 100 bound parameters.
- * Prefer {@link sqlInJsonEach} for variable-length membership so bind count stays O(1)
+ * Prefer `jsonValues` for variable-length membership so bind count stays O(1)
  * (same lesson as cfwdon: growing `IN (?,?,…)` lists 500 when N > 100).
  */
 export const D1_MAX_BOUND_PARAMETERS = 100;
 
 /**
- * SQL fragment `IN (SELECT value FROM json_each(?))` — one bind for any list size.
- * Bind {@link jsonStringArray} as that single parameter.
- */
-export const sqlInJsonEach = (): string => "IN (SELECT value FROM json_each(?))";
-
-/** JSON text array payload for {@link sqlInJsonEach}. */
-/**
- * SQL for "`column` contains the bound text", for text a user typed. Not
+ * SQL for "`column` contains `text`", for text a user typed. Not
  * `column LIKE '%' || ? || '%'`: D1 refuses a LIKE pattern over 50 bytes
  * (`LIKE or GLOB pattern too complex`), so a longer search term was a 500.
  * `instr` takes no pattern, so it has no such limit. Case folds as LIKE's
  * does: SQLite's `lower()` and its LIKE both fold ASCII letters only. Unlike
  * LIKE, `%` and `_` in the text match themselves.
  */
-export const containsFolded = (column: string): string => `instr(lower(${column}), lower(?)) > 0`;
+export const containsFolded = (column: SQL, text: string): SQL =>
+  sql`instr(lower(${column}), lower(${text})) > 0`;
 
-/** {@link containsFolded}, for "`column` starts with the bound text". */
-export const startsWithFolded = (column: string): string => `instr(lower(${column}), lower(?)) = 1`;
+/** {@link containsFolded}, for "`column` starts with `text`". */
+export const startsWithFolded = (column: SQL, text: string): SQL =>
+  sql`instr(lower(${column}), lower(${text})) = 1`;
 
+/** The JSON array `jsonValues` and `inJsonList` take. */
 export const jsonStringArray = (values: ReadonlyArray<string>): string =>
   JSON.stringify([...values]);
 

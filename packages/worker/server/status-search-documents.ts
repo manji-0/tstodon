@@ -1,3 +1,7 @@
+import { and, eq, sql } from "drizzle-orm";
+import { jsonValues, literal, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
@@ -15,15 +19,18 @@ export const remoteSearchDocumentStatements = (
 ): D1PreparedStatement[] => {
   const text = htmlToText(status.contentHtml);
   return [
-    db
-      .prepare("UPDATE status_search_documents SET content_text = ? WHERE remote_status_id = ?")
-      .bind(text, status.id),
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO status_search_documents (id, remote_status_id, content_text)
-         SELECT CAST(id AS INTEGER), id, ? FROM remote_statuses WHERE id = ?`,
-      )
-      .bind(text, status.id),
+    d1PrepareTyped(
+      db,
+      qb
+        .update(t.statusSearchDocuments)
+        .set({ contentText: text })
+        .where(eq(t.statusSearchDocuments.remoteStatusId, status.id)),
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO ${t.statusSearchDocuments} (id, remote_status_id, content_text)
+         SELECT CAST(id AS INTEGER), id, ${text} FROM ${t.remoteStatuses} WHERE id = ${status.id}`,
+    ),
   ];
 };
 
@@ -51,25 +58,25 @@ export const backfillRemoteSearchDocuments = async (
   pageSize: number = STATUS_SEARCH_BACKFILL_PAGE,
 ): Promise<Result<Readonly<{ scanned: number; chained: boolean }>, RepositoryError>> =>
   runD1(async () => {
-    const cursor = z
-      .object({ after_id: z.string() })
-      .safeParse(
-        await db
-          .prepare("SELECT after_id FROM backfill_cursors WHERE name = 'status_search'")
-          .first(),
-      );
+    const cursor = z.object({ after_id: z.string() }).safeParse(
+      await d1PrepareTyped(
+        db,
+        qb
+          .select({ after_id: t.backfillCursors.afterId })
+          .from(t.backfillCursors)
+          .where(eq(t.backfillCursors.name, literal("status_search"))),
+      ).first(),
+    );
     if (!cursor.success || cursor.data.after_id === BACKFILL_DONE) {
       return { scanned: 0, chained: false };
     }
-    const { results } = await db
-      .prepare(
-        `SELECT r.id, r.content_html, EXISTS (
-           SELECT 1 FROM status_search_documents d WHERE d.remote_status_id = r.id
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT r.id, r.content_html, EXISTS (
+           SELECT 1 FROM ${t.statusSearchDocuments} d WHERE d.remote_status_id = r.id
          ) AS indexed
-         FROM remote_statuses r WHERE r.id > ? ORDER BY r.id LIMIT ?`,
-      )
-      .bind(cursor.data.after_id, pageSize)
-      .all();
+         FROM ${t.remoteStatuses} r WHERE r.id > ${cursor.data.after_id} ORDER BY r.id LIMIT ${pageSize}`,
+    ).all();
     const rows = parseRows(RemoteContentRow, results);
     const chained = rows.length === pageSize;
     await db.batch([
@@ -78,11 +85,18 @@ export const backfillRemoteSearchDocuments = async (
         .flatMap((row) =>
           remoteSearchDocumentStatements(db, { id: row.id, contentHtml: row.content_html }),
         ),
-      db
-        .prepare(
-          "UPDATE backfill_cursors SET after_id = ? WHERE name = 'status_search' AND after_id = ?",
-        )
-        .bind(chained ? (rows.at(-1)?.id ?? BACKFILL_DONE) : BACKFILL_DONE, cursor.data.after_id),
+      d1PrepareTyped(
+        db,
+        qb
+          .update(t.backfillCursors)
+          .set({ afterId: chained ? (rows.at(-1)?.id ?? BACKFILL_DONE) : BACKFILL_DONE })
+          .where(
+            and(
+              eq(t.backfillCursors.name, literal("status_search")),
+              eq(t.backfillCursors.afterId, cursor.data.after_id),
+            ),
+          ),
+      ),
     ]);
     return { scanned: rows.length, chained };
   });
@@ -108,52 +122,69 @@ export const reindexStaleAuthors = async (
 ): Promise<Result<Readonly<{ scanned: number; chained: boolean }>, RepositoryError>> =>
   runD1(async () => {
     const stale = StaleAuthorRow.safeParse(
-      await db
-        .prepare(
-          "SELECT kind, author, after_id, generation FROM status_search_stale_authors LIMIT 1",
-        )
-        .first(),
+      await d1PrepareTyped(
+        db,
+        qb
+          .select({
+            kind: t.statusSearchStaleAuthors.kind,
+            author: t.statusSearchStaleAuthors.author,
+            after_id: t.statusSearchStaleAuthors.afterId,
+            generation: t.statusSearchStaleAuthors.generation,
+          })
+          .from(t.statusSearchStaleAuthors)
+          .limit(1),
+      ).first(),
     );
     if (!stale.success) {
       return { scanned: 0, chained: false };
     }
     const { kind, author, after_id: after, generation } = stale.data;
-    const { results } = await db
-      .prepare(
-        kind === "Local"
-          ? `SELECT id FROM statuses
-             WHERE account_id = ? AND visibility = 'public' AND id > ? ORDER BY id LIMIT ?`
-          : `SELECT id FROM remote_statuses
-             WHERE actor_uri = ? AND visibility = 'public' AND id > ? ORDER BY id LIMIT ?`,
-      )
-      .bind(author, after, pageSize)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      kind === "Local"
+        ? sql`SELECT id FROM statuses
+             WHERE account_id = ${author} AND visibility = 'public' AND id > ${after} ORDER BY id LIMIT ${pageSize}`
+        : sql`SELECT id FROM remote_statuses
+             WHERE actor_uri = ${author} AND visibility = 'public' AND id > ${after} ORDER BY id LIMIT ${pageSize}`,
+    ).all();
     const ids = parseRows(z.object({ id: z.string() }), results).map((row) => row.id);
-    const documents = `SELECT id FROM status_search_documents
-      WHERE ${kind === "Local" ? "status_id" : "remote_status_id"} IN (SELECT value FROM json_each(?))`;
     const idsJson = JSON.stringify(ids);
+    const documents = sql`SELECT id FROM status_search_documents
+      WHERE ${kind === "Local" ? sql`status_id` : sql`remote_status_id`} IN ${jsonValues(idsJson)}`;
     const last = ids.at(-1);
     await db.batch([
-      db.prepare(`DELETE FROM status_search WHERE rowid IN (${documents})`).bind(idsJson),
-      db
-        .prepare(
-          `INSERT INTO status_search (rowid, text, tags, scope)
+      d1PrepareTyped(db, sql`DELETE FROM status_search WHERE rowid IN (${documents})`),
+      d1PrepareTyped(
+        db,
+        sql`INSERT INTO status_search (rowid, text, tags, scope)
            SELECT id, text, tags, scope FROM status_search_rows WHERE id IN (${documents})`,
-        )
-        .bind(idsJson),
+      ),
       ids.length === pageSize && last !== undefined
-        ? db
-            .prepare(
-              `UPDATE status_search_stale_authors SET after_id = ?
-               WHERE kind = ? AND author = ? AND generation = ?`,
-            )
-            .bind(last, kind, author, generation)
-        : db
-            .prepare(
-              `DELETE FROM status_search_stale_authors
-               WHERE kind = ? AND author = ? AND generation = ?`,
-            )
-            .bind(kind, author, generation),
+        ? d1PrepareTyped(
+            db,
+            qb
+              .update(t.statusSearchStaleAuthors)
+              .set({ afterId: last })
+              .where(
+                and(
+                  eq(t.statusSearchStaleAuthors.kind, kind),
+                  eq(t.statusSearchStaleAuthors.author, author),
+                  eq(t.statusSearchStaleAuthors.generation, generation),
+                ),
+              ),
+          )
+        : d1PrepareTyped(
+            db,
+            qb
+              .delete(t.statusSearchStaleAuthors)
+              .where(
+                and(
+                  eq(t.statusSearchStaleAuthors.kind, kind),
+                  eq(t.statusSearchStaleAuthors.author, author),
+                  eq(t.statusSearchStaleAuthors.generation, generation),
+                ),
+              ),
+          ),
     ]);
     return { scanned: Math.max(ids.length, 1), chained: true };
   });

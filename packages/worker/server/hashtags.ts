@@ -2,10 +2,8 @@ import { extractHashtags } from "@tstodon/core";
 import { Visibility } from "@tstodon/domain";
 import { jsonStringArray } from "./d1";
 import { decodeHtmlEntities } from "./html";
-import {
-  insertLocalStatusTags as insertLocalStatusTagsSql,
-  insertTagNames as insertTagNamesSql,
-} from "./generated/prisma/sql";
+import { insertLocalStatusTags as insertLocalStatusTagsSql } from "./db/queries/local-status-tags";
+import { insertTagNames as insertTagNamesSql } from "./db/queries/tags";
 import { d1PrepareTyped } from "./typed-sql";
 
 /**

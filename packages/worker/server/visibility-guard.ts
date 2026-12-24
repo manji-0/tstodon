@@ -9,7 +9,8 @@ import {
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { jsonStringArray, type RepositoryError, runD1 } from "./d1";
-import { listAuthorsBlockingViewerJson, listViewerStatusAccessJson } from "./generated/prisma/sql";
+import { listAuthorsBlockingViewerJson } from "./db/queries/blocks";
+import { listViewerStatusAccessJson } from "./db/queries/follows";
 import { findRemoteStatusById } from "./remote-status-store";
 import { findOutboundFollow } from "./outbound-follow-store";
 import { findRemoteBlock } from "./remote-block-store";

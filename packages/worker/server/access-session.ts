@@ -1,3 +1,7 @@
+import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { Sensitive } from "@tstodon/core";
 import {
   FediRole,
@@ -22,7 +26,7 @@ import { recordAccountActivity, recordSignUpIp } from "./account-activity";
 import { notifyAdmins } from "./admin-notify";
 import { ipSignUpDecision } from "./ip-access";
 import { parseRows, runD1, type RepositoryError } from "./d1";
-import { setAccountAuthUser } from "./generated/prisma/sql";
+import { setAccountAuthUser } from "./db/queries/accounts";
 import { sha256Hex } from "./oauth-store";
 import { registrationApprovalRequired, signUpPolicy } from "./runtime-config";
 import { roleFromAuthUser } from "./auth";
@@ -81,7 +85,10 @@ const userIdForEmail = async (
   email: string,
 ): Promise<Result<string | undefined, RepositoryError>> => {
   const rows = await runD1(async () => {
-    const result = await db.prepare(`SELECT id FROM "user" WHERE email = ?`).bind(email).all();
+    const result = await d1PrepareTyped(
+      db,
+      qb.select({ id: t.user.id }).from(t.user).where(eq(t.user.email, email)),
+    ).all();
     return parseRows(UserIdRowSchema, result.results);
   });
   return rows.map((found) => found[0]?.id);
@@ -92,13 +99,18 @@ const insertUser = async (
   input: Readonly<{ id: string; username: string; email: string; role: string; now: number }>,
 ): Promise<Result<UserLink, RepositoryError>> => {
   const inserted = await runD1(() =>
-    db
-      .prepare(
-        `INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, role)
-         VALUES (?, ?, ?, 1, ?, ?, ?)`,
-      )
-      .bind(input.id, input.username, input.email, input.now, input.now, input.role)
-      .run(),
+    d1PrepareTyped(
+      db,
+      qb.insert(t.user).values({
+        id: input.id,
+        name: input.username,
+        email: input.email,
+        emailVerified: 1,
+        createdAt: input.now,
+        updatedAt: input.now,
+        role: input.role,
+      }),
+    ).run(),
   );
   if (inserted.isOk()) {
     return ok({ id: input.id, created: true });
@@ -115,10 +127,13 @@ const linkedUserId = async (
   accountId: string,
 ): Promise<Result<string | undefined, RepositoryError>> => {
   const rows = await runD1(async () => {
-    const result = await db
-      .prepare(`SELECT auth_user_id FROM accounts WHERE id = ?`)
-      .bind(accountId)
-      .all();
+    const result = await d1PrepareTyped(
+      db,
+      qb
+        .select({ auth_user_id: t.accounts.authUserId })
+        .from(t.accounts)
+        .where(eq(t.accounts.id, accountId)),
+    ).all();
     return parseRows(AuthUserRowSchema, result.results);
   });
   return rows.map((found) => found[0]?.auth_user_id ?? undefined);
@@ -129,13 +144,18 @@ const promoteAdmin = async (
   userId: string,
 ): Promise<Result<void, RepositoryError>> => {
   const updated = await runD1(() =>
-    db
-      .prepare(
-        `UPDATE "user" SET role = 'admin'
-         WHERE id = ? AND (role IS NULL OR instr(replace(role, ' ', ''), 'admin') = 0)`,
-      )
-      .bind(userId)
-      .run(),
+    d1PrepareTyped(
+      db,
+      qb
+        .update(t.user)
+        .set({ role: "admin" })
+        .where(
+          and(
+            eq(t.user.id, userId),
+            or(isNull(t.user.role), sql`instr(replace(${t.user.role}, ' ', ''), 'admin') = 0`),
+          ),
+        ),
+    ).run(),
   );
   return updated.map(() => undefined);
 };
@@ -154,7 +174,10 @@ const clearAdmin = async (
   userId: string,
 ): Promise<Result<void, RepositoryError>> => {
   const rows = await runD1(async () => {
-    const result = await db.prepare(`SELECT role FROM "user" WHERE id = ?`).bind(userId).all();
+    const result = await d1PrepareTyped(
+      db,
+      qb.select({ role: t.user.role }).from(t.user).where(eq(t.user.id, userId)),
+    ).all();
     return parseRows(RoleRowSchema, result.results);
   });
   if (rows.isErr()) {
@@ -166,7 +189,7 @@ const clearAdmin = async (
     return ok(undefined);
   }
   const updated = await runD1(() =>
-    db.prepare(`UPDATE "user" SET role = ? WHERE id = ?`).bind(next, userId).run(),
+    d1PrepareTyped(db, qb.update(t.user).set({ role: next }).where(eq(t.user.id, userId))).run(),
   );
   return updated.map(() => undefined);
 };
@@ -196,7 +219,10 @@ const roleOf = async (
   userId: string,
 ): Promise<Result<FediRoleValue, RepositoryError>> => {
   const rows = await runD1(async () => {
-    const result = await db.prepare(`SELECT role FROM "user" WHERE id = ?`).bind(userId).all();
+    const result = await d1PrepareTyped(
+      db,
+      qb.select({ role: t.user.role }).from(t.user).where(eq(t.user.id, userId)),
+    ).all();
     return parseRows(RoleRowSchema, result.results);
   });
   return rows.map((found) => roleFromAuthUser(found[0]?.role));
@@ -249,12 +275,20 @@ const loadSession = async (
   id: string,
 ): Promise<Result<SessionRow | undefined, RepositoryError>> => {
   const rows = await runD1(async () => {
-    const result = await db
-      .prepare(
-        `SELECT id, token, createdAt, updatedAt, expiresAt, "userId" FROM "session" WHERE id = ?`,
-      )
-      .bind(id)
-      .all();
+    const result = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          id: t.session.id,
+          token: t.session.token,
+          createdAt: t.session.createdAt,
+          updatedAt: t.session.updatedAt,
+          expiresAt: t.session.expiresAt,
+          userId: t.session.userId,
+        })
+        .from(t.session)
+        .where(eq(t.session.id, id)),
+    ).all();
     return parseRows(SessionRowSchema, result.results);
   });
   return rows.map((found) => found[0]);
@@ -265,20 +299,17 @@ const insertSession = async (
   created: SessionRow,
 ): Promise<Result<SessionRow, RepositoryError>> => {
   const inserted = await runD1(() =>
-    db
-      .prepare(
-        `INSERT INTO "session" (id, expiresAt, token, createdAt, updatedAt, userId)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        created.id,
-        created.expiresAt,
-        created.token,
-        created.createdAt,
-        created.updatedAt,
-        created.userId,
-      )
-      .run(),
+    d1PrepareTyped(
+      db,
+      qb.insert(t.session).values({
+        id: created.id,
+        expiresAt: created.expiresAt,
+        token: created.token,
+        createdAt: created.createdAt,
+        updatedAt: created.updatedAt,
+        userId: created.userId,
+      }),
+    ).run(),
   );
   return inserted.map(() => created);
 };
@@ -286,16 +317,20 @@ const insertSession = async (
 /** The web token's id is the session id, so a reused session would keep the old account. */
 const dropSession = async (db: D1Database, id: string): Promise<Result<void, RepositoryError>> => {
   const tokens = await runD1(() =>
-    db
-      .prepare(`DELETE FROM oauth_access_tokens WHERE id = ? OR web_session_id = ?`)
-      .bind(`web:${id}`, id)
-      .run(),
+    d1PrepareTyped(
+      db,
+      qb
+        .delete(t.oauthAccessTokens)
+        .where(
+          or(eq(t.oauthAccessTokens.id, `web:${id}`), eq(t.oauthAccessTokens.webSessionId, id)),
+        ),
+    ).run(),
   );
   if (tokens.isErr()) {
     return err(tokens.error);
   }
   const deleted = await runD1(() =>
-    db.prepare(`DELETE FROM "session" WHERE id = ?`).bind(id).run(),
+    d1PrepareTyped(db, qb.delete(t.session).where(eq(t.session.id, id))).run(),
   );
   return deleted.map(() => undefined);
 };
@@ -335,10 +370,13 @@ const touchSession = async (
     return ok(row);
   }
   const updated = await runD1(() =>
-    db
-      .prepare(`UPDATE "session" SET createdAt = ?, updatedAt = ?, expiresAt = ? WHERE id = ?`)
-      .bind(next.createdAt, next.updatedAt, next.expiresAt, row.id)
-      .run(),
+    d1PrepareTyped(
+      db,
+      qb
+        .update(t.session)
+        .set({ createdAt: next.createdAt, updatedAt: next.updatedAt, expiresAt: next.expiresAt })
+        .where(eq(t.session.id, row.id)),
+    ).run(),
   );
   return updated.map(() => ({ ...row, ...next }));
 };
@@ -479,7 +517,7 @@ const accountForIdentity = async (
     }
     if (user.value.created) {
       await runD1(() =>
-        env.DB.prepare(`DELETE FROM "user" WHERE id = ?`).bind(user.value.id).run(),
+        d1PrepareTyped(env.DB, qb.delete(t.user).where(eq(t.user.id, user.value.id))).run(),
       );
     }
     if (
@@ -574,7 +612,6 @@ export const endAccessSessions = async (request: Request, env: Env): Promise<voi
   if (userId.isErr() || !userId.value) {
     return;
   }
-  await runD1(() =>
-    env.DB.prepare(`DELETE FROM "session" WHERE "userId" = ?`).bind(userId.value).run(),
-  );
+  const ofUser = eq(t.session.userId, userId.value);
+  await runD1(() => d1PrepareTyped(env.DB, qb.delete(t.session).where(ofUser)).run());
 };

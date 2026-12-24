@@ -8,7 +8,7 @@ import {
   pruneStatusIdempotency as pruneStatusIdempotencySql,
   releaseStatusIdempotency as releaseStatusIdempotencySql,
   reserveStatusIdempotency as reserveStatusIdempotencySql,
-} from "./generated/prisma/sql";
+} from "./db/queries/status-idempotency";
 import { d1PrepareTyped, CountedRow, queryTyped } from "./typed-sql";
 
 /** What a finished `Idempotency-Key` request stored: a status, or a status to post later. */

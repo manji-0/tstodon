@@ -1,11 +1,13 @@
 import type { InstanceIdentity, OutboxJob } from "@tstodon/domain";
+import { eq } from "drizzle-orm";
+import { qb, type Statement } from "./db/builder";
+import * as t from "./db/schema";
 import { suspendedDomains } from "./admin-domain-block-store";
 import { refreshRemoteActor } from "./remote-actor-fetch";
 import { queueRemoteActorPurge } from "./remote-actor-purge";
 import { claimRemoteActorRefresh, listStaleRemoteActorUris } from "./remote-actor-store";
 import { federationAllowHosts, parseInstanceIdentity } from "./runtime-config";
 import { instanceActorFetchSigner } from "./instance-actor";
-import type { TypedSqlLike } from "./typed-sql";
 
 /**
  * How much one cron run may refresh: at most `actors` actors, none started
@@ -48,11 +50,11 @@ const fetchOptions = async (env: Env, identity: InstanceIdentity) => ({
  * last refresh attempt and WebFinger confirmation. A refresh confirms the
  * handle again.
  */
-export const remoteActorRefreshDueSql = (actorUri: string): TypedSqlLike => ({
-  sql: `UPDATE remote_actors SET refresh_attempted_at = NULL, last_webfingered_at = NULL
-        WHERE actor_uri = $1`,
-  values: [actorUri],
-});
+export const remoteActorRefreshDueSql = (actorUri: string): Statement =>
+  qb
+    .update(t.remoteActors)
+    .set({ refreshAttemptedAt: null, lastWebfingeredAt: null })
+    .where(eq(t.remoteActors.actorUri, actorUri));
 
 /**
  * Queue a re-fetch of an actor an admin unsuspended, as Mastodon's

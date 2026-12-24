@@ -6,7 +6,8 @@ import { authHeaders } from "../test/auth-fixture";
 import { remoteActor, type Remote } from "../test/remote-actor-fixture";
 import { mediaRejectedDomains, suspendedDomains } from "./admin-domain-block-store";
 import { admittedInboxes } from "./delivery";
-import { listOtherNoteReplies, listUnfollowedSilencedAuthorsJson } from "./generated/prisma/sql";
+import { listUnfollowedSilencedAuthorsJson } from "./db/queries/account-moderation";
+import { listOtherNoteReplies } from "./db/queries/statuses";
 import { listKnownRemoteInboxes } from "./remote-actor-store";
 import { d1PrepareTyped } from "./typed-sql";
 

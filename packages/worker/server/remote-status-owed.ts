@@ -1,3 +1,7 @@
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { z } from "zod";
 import { ok, type Result } from "neverthrow";
 import { nowIso } from "./clock";
@@ -65,23 +69,28 @@ export const owedStatement = (
   statusId: string,
   marker: HeldOwed,
 ): D1PreparedStatement =>
-  db
-    .prepare(
-      `INSERT INTO remote_status_owed
-         (status_id, kind, token, created_at, mentions_json, claimed_until)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (status_id, kind) DO UPDATE
-         SET token = excluded.token, created_at = excluded.created_at,
-             mentions_json = excluded.mentions_json, claimed_until = excluded.claimed_until`,
-    )
-    .bind(
-      statusId,
-      marker.kind,
-      marker.token,
-      marker.createdAt,
-      JSON.stringify(marker.mentions),
-      marker.heldUntil,
-    );
+  d1PrepareTyped(
+    db,
+    qb
+      .insert(t.remoteStatusOwed)
+      .values({
+        statusId: statusId,
+        kind: marker.kind,
+        token: marker.token,
+        createdAt: marker.createdAt,
+        mentionsJson: JSON.stringify(marker.mentions),
+        claimedUntil: marker.heldUntil,
+      })
+      .onConflictDoUpdate({
+        target: [t.remoteStatusOwed.statusId, t.remoteStatusOwed.kind],
+        set: {
+          token: sql`excluded.token`,
+          createdAt: sql`excluded.created_at`,
+          mentionsJson: sql`excluded.mentions_json`,
+          claimedUntil: sql`excluded.claimed_until`,
+        },
+      }),
+  );
 
 /**
  * Take the late steps of `marker`, which another delivery wrote, for this
@@ -99,15 +108,24 @@ export const claimOwed = (
 ): Promise<Result<HeldOwed | undefined, RepositoryError>> =>
   runD1(async () => {
     const heldUntil = leaseEnd(nowMs);
-    const claimed = await db
-      .prepare(
-        `UPDATE remote_status_owed SET claimed_until = ?
-         WHERE status_id = ? AND kind = ? AND token = ?
-           AND (claimed_until IS NULL OR claimed_until < ?)
-         RETURNING token`,
-      )
-      .bind(heldUntil, statusId, marker.kind, marker.token, new Date(nowMs).toISOString())
-      .all();
+    const claimed = await d1PrepareTyped(
+      db,
+      qb
+        .update(t.remoteStatusOwed)
+        .set({ claimedUntil: heldUntil })
+        .where(
+          and(
+            eq(t.remoteStatusOwed.statusId, statusId),
+            eq(t.remoteStatusOwed.kind, marker.kind),
+            eq(t.remoteStatusOwed.token, marker.token),
+            or(
+              isNull(t.remoteStatusOwed.claimedUntil),
+              lt(t.remoteStatusOwed.claimedUntil, new Date(nowMs).toISOString()),
+            ),
+          ),
+        )
+        .returning({ token: t.remoteStatusOwed.token }),
+    ).all();
     return claimed.results.length > 0 ? { ...marker, heldUntil } : undefined;
   });
 
@@ -122,13 +140,20 @@ export const releaseOwed = (
   held: HeldOwed,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `UPDATE remote_status_owed SET claimed_until = NULL
-         WHERE status_id = ? AND kind = ? AND token = ? AND claimed_until = ?`,
-      )
-      .bind(statusId, held.kind, held.token, held.heldUntil)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .update(t.remoteStatusOwed)
+        .set({ claimedUntil: null })
+        .where(
+          and(
+            eq(t.remoteStatusOwed.statusId, statusId),
+            eq(t.remoteStatusOwed.kind, held.kind),
+            eq(t.remoteStatusOwed.token, held.token),
+            eq(t.remoteStatusOwed.claimedUntil, held.heldUntil),
+          ),
+        ),
+    ).run();
   });
 
 /** The markers of `statusId`: one per kind at most, none when nothing is owed. */
@@ -137,12 +162,18 @@ export const listOwed = (
   statusId: string,
 ): Promise<Result<ReadonlyArray<OwedMarker>, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        "SELECT kind, token, created_at, mentions_json FROM remote_status_owed WHERE status_id = ?",
-      )
-      .bind(statusId)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          kind: t.remoteStatusOwed.kind,
+          token: t.remoteStatusOwed.token,
+          created_at: t.remoteStatusOwed.createdAt,
+          mentions_json: t.remoteStatusOwed.mentionsJson,
+        })
+        .from(t.remoteStatusOwed)
+        .where(eq(t.remoteStatusOwed.statusId, statusId)),
+    ).all();
     return parseRows(OwedRowSchema, rows.results).map((row) => ({
       kind: row.kind,
       token: row.token,
@@ -167,9 +198,18 @@ export const clearOwed = async (
   const cleared = await runD1(() =>
     db.batch(
       markers.map((marker) =>
-        db
-          .prepare("DELETE FROM remote_status_owed WHERE status_id = ? AND kind = ? AND token = ?")
-          .bind(statusId, marker.kind, marker.token),
+        d1PrepareTyped(
+          db,
+          qb
+            .delete(t.remoteStatusOwed)
+            .where(
+              and(
+                eq(t.remoteStatusOwed.statusId, statusId),
+                eq(t.remoteStatusOwed.kind, marker.kind),
+                eq(t.remoteStatusOwed.token, marker.token),
+              ),
+            ),
+        ),
       ),
     ),
   );
@@ -194,12 +234,18 @@ export const deleteAbandonedOwed = (
   nowMs: number = Date.now(),
 ): Promise<Result<Readonly<{ created: number; edited: number }>, RepositoryError>> =>
   runD1(async () => {
-    const deleted = await db
-      .prepare(
-        "DELETE FROM remote_status_owed WHERE created_at < ? RETURNING kind, token, created_at, mentions_json",
-      )
-      .bind(new Date(nowMs - OWED_RETENTION_MS).toISOString())
-      .all();
+    const deleted = await d1PrepareTyped(
+      db,
+      qb
+        .delete(t.remoteStatusOwed)
+        .where(lt(t.remoteStatusOwed.createdAt, new Date(nowMs - OWED_RETENTION_MS).toISOString()))
+        .returning({
+          kind: t.remoteStatusOwed.kind,
+          token: t.remoteStatusOwed.token,
+          created_at: t.remoteStatusOwed.createdAt,
+          mentions_json: t.remoteStatusOwed.mentionsJson,
+        }),
+    ).all();
     const kinds = parseRows(OwedRowSchema, deleted.results).map((row) => row.kind);
     return {
       created: kinds.filter((kind) => kind === "Created").length,

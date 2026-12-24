@@ -171,8 +171,6 @@ export default defineConfig({
       "packages/worker/.cloudflare/**",
       "e2e/instances/.wrangler/**",
       "**/worker-configuration.d.ts",
-      // Prisma's generated client and TypedSQL modules cast internally.
-      "packages/worker/server/generated/**",
       // Mastodon's vendored frontend and its Vite plugins (upstream's code;
       // `pnpm typecheck:web` checks their types).
       "packages/worker/src/**",

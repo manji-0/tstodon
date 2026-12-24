@@ -1,3 +1,7 @@
+import { and, eq, sql } from "drizzle-orm";
+import { inJsonList, literal, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import {
   type AccountHandle,
   FollowRequest,
@@ -19,60 +23,64 @@ import { toRepositoryError } from "./d1";
 import { queryTyped, runTyped, runTypedBatch } from "./typed-sql";
 import { RemoteAccountId } from "./remote-account-id";
 import { removedBoostsFromRows } from "./removed-boost";
+import { purgeRemoteActorNotes as purgeRemoteActorNotesSql } from "./db/queries/account-notes";
+import { purgeRemoteActorBlocks as purgeRemoteActorBlocksSql } from "./db/queries/blocks";
+import { purgeRemoteActorConversationHides as purgeRemoteActorConversationHidesSql } from "./db/queries/conversation-hides";
+import { purgeRemoteActorConversationReads as purgeRemoteActorConversationReadsSql } from "./db/queries/conversation-reads";
+import { purgeRemoteActorEndorsements as purgeRemoteActorEndorsementsSql } from "./db/queries/endorsements";
+import { listHomeFanOutAccounts as listHomeFanOutAccountsSql } from "./db/queries/follows";
+import { purgeRemoteActorMutes as purgeRemoteActorMutesSql } from "./db/queries/mutes";
+import { purgeRemoteActorNotificationDismissals as purgeRemoteActorNotificationDismissalsSql } from "./db/queries/notification-dismissals";
+import { purgeRemoteActorRequestAcceptances as purgeRemoteActorRequestAcceptancesSql } from "./db/queries/notification-request-acceptances";
+import { purgeRemoteActorRequestGroups as purgeRemoteActorRequestGroupsSql } from "./db/queries/notification-request-groups";
+import { purgeRemoteActorNotifications as purgeRemoteActorNotificationsSql } from "./db/queries/notifications";
+import { listOutboundFollowInboxes as listOutboundFollowInboxesSql } from "./db/queries/outbound-follows";
+import { cancelRemoteActorDeliveries as cancelRemoteActorDeliveriesSql } from "./db/queries/outbox-deliveries";
+import { purgeRemoteActorDomainLifts as purgeRemoteActorDomainLiftsSql } from "./db/queries/remote-actor-domain-lifts";
+import { purgeRemoteActorDomainLimits as purgeRemoteActorDomainLimitsSql } from "./db/queries/remote-actor-domain-limits";
 import {
-  deleteRemoteActor as deleteRemoteActorSql,
-  demoteRemoteActorHandle as demoteRemoteActorHandleSql,
-  authorizeRemoteFollowRequest as authorizeRemoteFollowRequestSql,
-  claimRemoteOutboxBackfill as claimRemoteOutboxBackfillSql,
-  releaseRemoteOutboxBackfill as releaseRemoteOutboxBackfillSql,
-  deleteRemoteFollow as deleteRemoteFollowSql,
-  deleteRemoteFollowByActivity as deleteRemoteFollowByActivitySql,
-  findPendingRemoteFollowRequest as findPendingRemoteFollowRequestSql,
-  claimRemoteActorKeyRefetch as claimRemoteActorKeyRefetchSql,
-  claimRemoteActorRefresh as claimRemoteActorRefreshSql,
-  findRemoteActorByHandle as findRemoteActorByHandleSql,
   findRemoteActorKey as findRemoteActorKeySql,
   deleteRemoteActorKeysExcept as deleteRemoteActorKeysExceptSql,
   upsertRemoteActorKeys as upsertRemoteActorKeysSql,
+} from "./db/queries/remote-actor-keys";
+import {
+  deleteRemoteActor as deleteRemoteActorSql,
+  demoteRemoteActorHandle as demoteRemoteActorHandleSql,
+  claimRemoteOutboxBackfill as claimRemoteOutboxBackfillSql,
+  releaseRemoteOutboxBackfill as releaseRemoteOutboxBackfillSql,
+  claimRemoteActorKeyRefetch as claimRemoteActorKeyRefetchSql,
+  claimRemoteActorRefresh as claimRemoteActorRefreshSql,
+  findRemoteActorByHandle as findRemoteActorByHandleSql,
   findRemoteActorByUri as findRemoteActorByUriSql,
   listStaleRemoteActorUris as listStaleRemoteActorUrisSql,
   findRemoteActorsByUris as findRemoteActorsByUrisSql,
   findRemoteActorsByHandlesJson as findRemoteActorsByHandlesJsonSql,
-  findRemoteFollow as findRemoteFollowSql,
-  listAcceptedRemoteFollowerInboxes as listAcceptedRemoteFollowerInboxesSql,
-  listAccountReachInboxes as listAccountReachInboxesSql,
   listKnownRemoteInboxes as listKnownRemoteInboxesSql,
-  listOutboundFollowInboxes as listOutboundFollowInboxesSql,
-  listAcceptedRemoteFollowerUris as listAcceptedRemoteFollowerUrisSql,
-  listAcceptedRemoteFollowerActors as listAcceptedRemoteFollowerActorsSql,
   listPeerDomains as listPeerDomainsSql,
   searchPeerDomains as searchPeerDomainsSql,
-  cancelRemoteActorDeliveries as cancelRemoteActorDeliveriesSql,
-  listHomeFanOutAccounts as listHomeFanOutAccountsSql,
-  listLocalBoostsOfRemoteActor as listLocalBoostsOfRemoteActorSql,
-  listRemoteActorAddressedHomeEntries as listRemoteActorAddressedHomeEntriesSql,
-  listRemoteActorHomeEntryIds as listRemoteActorHomeEntryIdsSql,
-  purgeRemoteActorConversationHides as purgeRemoteActorConversationHidesSql,
-  purgeRemoteActorConversationReads as purgeRemoteActorConversationReadsSql,
-  purgeRemoteActorStatusMutes as purgeRemoteActorStatusMutesSql,
-  purgeRemoteActorBlocks as purgeRemoteActorBlocksSql,
-  purgeRemoteActorEndorsements as purgeRemoteActorEndorsementsSql,
-  purgeRemoteActorMutes as purgeRemoteActorMutesSql,
-  purgeRemoteActorNotes as purgeRemoteActorNotesSql,
-  purgeRemoteActorDomainLimits as purgeRemoteActorDomainLimitsSql,
-  purgeRemoteActorDomainLifts as purgeRemoteActorDomainLiftsSql,
-  purgeRemoteActorNotificationDismissals as purgeRemoteActorNotificationDismissalsSql,
-  purgeRemoteActorNotifications as purgeRemoteActorNotificationsSql,
-  purgeRemoteActorRequestAcceptances as purgeRemoteActorRequestAcceptancesSql,
-  purgeRemoteActorRequestGroups as purgeRemoteActorRequestGroupsSql,
-  rejectRemoteFollowRequest as rejectRemoteFollowRequestSql,
-  rememberUndoneFollow as rememberUndoneFollowSql,
   searchRemoteActors as searchRemoteActorsSql,
   setRemoteActorMovedTo as setRemoteActorMovedToSql,
   upsertRemoteActor as upsertRemoteActorSql,
   upsertRemoteActorKeepingHandle as upsertRemoteActorKeepingHandleSql,
+  listAccountReachInboxes as listAccountReachInboxesSql,
+} from "./db/queries/remote-actors";
+import {
+  authorizeRemoteFollowRequest as authorizeRemoteFollowRequestSql,
+  deleteRemoteFollow as deleteRemoteFollowSql,
+  deleteRemoteFollowByActivity as deleteRemoteFollowByActivitySql,
+  findPendingRemoteFollowRequest as findPendingRemoteFollowRequestSql,
+  findRemoteFollow as findRemoteFollowSql,
+  listAcceptedRemoteFollowerInboxes as listAcceptedRemoteFollowerInboxesSql,
+  listAcceptedRemoteFollowerUris as listAcceptedRemoteFollowerUrisSql,
+  listAcceptedRemoteFollowerActors as listAcceptedRemoteFollowerActorsSql,
+  rejectRemoteFollowRequest as rejectRemoteFollowRequestSql,
   upsertRemoteFollow as upsertRemoteFollowSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-follows";
+import { listRemoteActorAddressedHomeEntries as listRemoteActorAddressedHomeEntriesSql } from "./db/queries/remote-status-mentions";
+import { listRemoteActorHomeEntryIds as listRemoteActorHomeEntryIdsSql } from "./db/queries/remote-statuses";
+import { purgeRemoteActorStatusMutes as purgeRemoteActorStatusMutesSql } from "./db/queries/status-mutes";
+import { listLocalBoostsOfRemoteActor as listLocalBoostsOfRemoteActorSql } from "./db/queries/statuses";
+import { rememberUndoneFollow as rememberUndoneFollowSql } from "./db/queries/undone-before-arrival";
 import { parseJsonColumn } from "./json-column";
 
 const ActorUriRow = z.object({ actor_uri: z.string() });
@@ -743,18 +751,24 @@ export const listAcceptedRemoteFollowerInboxesOf = async (
   targetAccountIds: ReadonlyArray<string>,
 ): Promise<Result<string[], RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT DISTINCT a.inbox_uri, a.shared_inbox_uri
-         FROM remote_follows f
-         JOIN remote_actors a ON a.actor_uri = f.remote_actor_uri
-         WHERE f.target_account_id IN (SELECT value FROM json_each(?))
-           AND f.follow_kind = 'Accepted'
-           AND f.remote_actor_uri NOT IN
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .selectDistinct({
+          inbox_uri: t.remoteActors.inboxUri,
+          shared_inbox_uri: t.remoteActors.sharedInboxUri,
+        })
+        .from(t.remoteFollows)
+        .innerJoin(t.remoteActors, eq(t.remoteActors.actorUri, t.remoteFollows.remoteActorUri))
+        .where(
+          and(
+            inJsonList(t.remoteFollows.targetAccountId, jsonStringArray(targetAccountIds)),
+            eq(t.remoteFollows.followKind, literal("Accepted")),
+            sql`${t.remoteFollows.remoteActorUri} NOT IN
              (SELECT actor_uri FROM remote_actor_moderation WHERE moderation = 'Suspended')`,
-      )
-      .bind(jsonStringArray(targetAccountIds))
-      .all();
+          ),
+        ),
+    ).all();
     return [
       ...new Set(
         parseRows(InboxUriSharedInboxUriRow, rows.results).map(

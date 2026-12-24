@@ -32,18 +32,15 @@ Short checklist. Long-form design: [d1-write-strategy.md](./d1-write-strategy.md
 D1 rejects statements with more than **100** bound parameters. Do **not** build growing `IN (?,?,…)` lists. Decision and rationale: [adr-json-each-membership.md](./adr-json-each-membership.md).
 
 ```ts
-`WHERE id ${sqlInJsonEach()}` // → IN (SELECT value FROM json_each(?))
-  .bind(jsonStringArray(ids)); // one bind, any list size
+sql`WHERE id IN ${jsonValues(jsonStringArray(ids))}`; // one bound value, any list size
 ```
 
-Shape-varying timeline / search SQL stays on `db.prepare` by design: [adr-variable-timeline-sql.md](./adr-variable-timeline-sql.md).
+## Statements
 
-## TypedSQL
-
-<!-- constrained-by ./adr-typedsql-d1-execution.md -->
+<!-- constrained-by ./adr-drizzle-d1-execution.md -->
 <!-- constrained-by ./adr-wrangler-migrations-sot.md -->
 
-Fixed-shape single statements: Prisma TypedSQL codegen + D1 execution helpers. See [prisma-typedsql.md](./prisma-typedsql.md), [adr-typedsql-d1-execution.md](./adr-typedsql-d1-execution.md), and [adr-wrangler-migrations-sot.md](./adr-wrangler-migrations-sot.md).
+Drizzle builds every statement and the helpers in `typed-sql.ts` run it. See [Drizzle conventions](./drizzle-conventions.md), [adr-drizzle-d1-execution.md](./adr-drizzle-d1-execution.md), and [adr-wrangler-migrations-sot.md](./adr-wrangler-migrations-sot.md).
 
 ## When a single statement is better
 

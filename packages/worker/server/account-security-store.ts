@@ -3,12 +3,11 @@ import type { Result } from "neverthrow";
 import { z } from "zod";
 import { runD1, type RepositoryError } from "./d1";
 import {
-  deleteAuthorizationCodesOfAccount,
   deleteAuthorizedApplicationTokens,
-  deleteOwnAuthSession,
   listAuthorizedApplicationTokens,
-  listAuthSessions,
-} from "./generated/prisma/sql";
+} from "./db/queries/oauth-access-tokens";
+import { deleteAuthorizationCodesOfAccount } from "./db/queries/oauth-authorization-codes";
+import { deleteOwnAuthSession, listAuthSessions } from "./db/queries/session";
 import { queryTyped, runTyped, runTypedBatch } from "./typed-sql";
 
 /**

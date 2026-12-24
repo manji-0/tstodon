@@ -1,14 +1,11 @@
+import { and, type SQL, sql } from "drizzle-orm";
+import { inJsonList, jsonValues, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { StatusTargetValue } from "@tstodon/domain";
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
-import {
-  jsonStringArray,
-  parseRows,
-  type RepositoryError,
-  runD1,
-  runD1Batch,
-  sqlInJsonEach,
-} from "./d1";
+import { jsonStringArray, parseRows, type RepositoryError, runD1, runD1Batch } from "./d1";
 
 /** A collection a status tags: a local one, or a stored remote one. */
 export type TaggedCollectionRef = Readonly<{
@@ -49,16 +46,14 @@ export const findKnownCollections = async (
   localIds.length === 0 && remoteUris.length === 0
     ? ok({ local: new Map(), remote: new Map() })
     : runD1(async () => {
-        const { results } = await db
-          .prepare(
-            `SELECT 'LocalCollection' AS kind, id, NULL AS uri FROM collections
-             WHERE id ${sqlInJsonEach()}
+        const { results } = await d1PrepareTyped(
+          db,
+          sql`SELECT 'LocalCollection' AS kind, id, NULL AS uri FROM ${t.collections}
+             WHERE id IN (SELECT value FROM json_each(${jsonStringArray(localIds)}))
              UNION ALL
-             SELECT 'RemoteCollection' AS kind, id, uri FROM remote_collections
-             WHERE uri ${sqlInJsonEach()}`,
-          )
-          .bind(jsonStringArray(localIds), jsonStringArray(remoteUris))
-          .all();
+             SELECT 'RemoteCollection' AS kind, id, uri FROM ${t.remoteCollections}
+             WHERE uri IN (SELECT value FROM json_each(${jsonStringArray(remoteUris)}))`,
+        ).all();
         const rows = parseRows(RefRow, results);
         return {
           local: new Map(
@@ -86,20 +81,19 @@ const insertStatement = (
   refs: ReadonlyArray<TaggedCollectionRef>,
 ): D1PreparedStatement => {
   const { tagged, statuses } = TABLES[status.kind];
-  return db
-    .prepare(
-      `INSERT OR IGNORE INTO ${tagged} (status_id, collection_id, remote_collection_id)
-       SELECT ?1, c.id, r.id
-       FROM json_each(?2) AS j
+  return d1PrepareTyped(
+    db,
+    sql`INSERT OR IGNORE INTO ${sql.raw(tagged)} (status_id, collection_id, remote_collection_id)
+       SELECT ${status.statusId}, c.id, r.id
+       FROM json_each(${JSON.stringify(refs)}) AS j
        LEFT JOIN collections c
          ON json_extract(j.value, '$.kind') = 'LocalCollection' AND c.id = json_extract(j.value, '$.id')
        LEFT JOIN remote_collections r
          ON json_extract(j.value, '$.kind') = 'RemoteCollection' AND r.id = json_extract(j.value, '$.id')
        WHERE (c.id IS NOT NULL OR r.id IS NOT NULL)
-         AND EXISTS (SELECT 1 FROM ${statuses} WHERE id = ?1)
+         AND EXISTS (SELECT 1 FROM ${sql.raw(statuses)} WHERE id = ${status.statusId})
        ORDER BY j.key`,
-    )
-    .bind(status.statusId, JSON.stringify(refs));
+  );
 };
 
 /**
@@ -117,13 +111,12 @@ export const replaceTaggedCollections = async (
     jsonStringArray(refs.flatMap((ref) => (ref.kind === kind ? [ref.id] : [])));
   return (
     await runD1Batch(db, [
-      db
-        .prepare(
-          `DELETE FROM ${tagged} WHERE status_id = ?
-             AND (collection_id IS NULL OR collection_id NOT ${sqlInJsonEach()})
-             AND (remote_collection_id IS NULL OR remote_collection_id NOT ${sqlInJsonEach()})`,
-        )
-        .bind(status.statusId, idsOf("LocalCollection"), idsOf("RemoteCollection")),
+      d1PrepareTyped(
+        db,
+        sql`DELETE FROM ${sql.raw(tagged)} WHERE status_id = ${status.statusId}
+             AND (collection_id IS NULL OR collection_id NOT IN ${jsonValues(idsOf("LocalCollection"))})
+             AND (remote_collection_id IS NULL OR remote_collection_id NOT IN ${jsonValues(idsOf("RemoteCollection"))})`,
+      ),
       ...(refs.length === 0 ? [] : [insertStatement(db, status, refs)]),
     ])
   ).map(() => undefined);
@@ -150,14 +143,18 @@ export const searchableDomains = async (
   domains.length === 0
     ? ok(new Set())
     : runD1(async () => {
-        const { results } = await db
-          .prepare(
-            `SELECT DISTINCT domain FROM remote_actors
-             WHERE domain ${sqlInJsonEach()}
-               AND domain NOT IN (SELECT domain FROM domain_blocks)`,
-          )
-          .bind(jsonStringArray([...new Set(domains)]))
-          .all();
+        const { results } = await d1PrepareTyped(
+          db,
+          qb
+            .selectDistinct({ domain: t.remoteActors.domain })
+            .from(t.remoteActors)
+            .where(
+              and(
+                inJsonList(t.remoteActors.domain, jsonStringArray([...new Set(domains)])),
+                sql`${t.remoteActors.domain} NOT IN (SELECT domain FROM domain_blocks)`,
+              ),
+            ),
+        ).all();
         return new Set(
           parseRows(z.object({ domain: z.string() }), results).map((row) => row.domain),
         );
@@ -171,16 +168,19 @@ const TaggedRow = z.object({
 });
 
 /**
- * The tags of the local statuses (`?1`, a JSON array of ids) and the remote
- * ones (`?2`): a key seek per status in each table.
+ * The tags of the local statuses and the remote ones, each given as a JSON
+ * array of ids: a key seek per status in each table.
  */
-export const TAGGED_COLLECTIONS_SQL = `SELECT 'LocalStatus' AS status_kind, status_id, collection_id,
+export const taggedCollectionsSql = (
+  localIdsJson: string,
+  remoteIdsJson: string,
+): SQL => sql`SELECT 'LocalStatus' AS status_kind, status_id, collection_id,
     remote_collection_id, rowid AS position
-  FROM status_tagged_collections WHERE status_id ${sqlInJsonEach()}
+  FROM status_tagged_collections WHERE status_id IN ${jsonValues(localIdsJson)}
   UNION ALL
   SELECT 'RemoteStatus' AS status_kind, status_id, collection_id, remote_collection_id,
     rowid AS position
-  FROM remote_status_tagged_collections WHERE status_id ${sqlInJsonEach()}
+  FROM remote_status_tagged_collections WHERE status_id IN ${jsonValues(remoteIdsJson)}
   ORDER BY position`;
 
 /** A status's key in {@link listTaggedCollections}. */
@@ -201,10 +201,10 @@ export const listTaggedCollections = async (
   return statuses.length === 0
     ? ok(new Map())
     : runD1(async () => {
-        const { results } = await db
-          .prepare(TAGGED_COLLECTIONS_SQL)
-          .bind(idsOf("LocalStatus"), idsOf("RemoteStatus"))
-          .all();
+        const { results } = await d1PrepareTyped(
+          db,
+          taggedCollectionsSql(idsOf("LocalStatus"), idsOf("RemoteStatus")),
+        ).all();
         const tagged = new Map<string, TaggedCollectionRef[]>();
         for (const row of parseRows(TaggedRow, results)) {
           const key = `${row.status_kind}:${row.status_id}`;

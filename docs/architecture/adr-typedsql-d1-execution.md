@@ -1,12 +1,11 @@
 # ADR: TypedSQL is codegen-only; execute through D1 helpers
 
-<!-- constrained-by ./prisma-typedsql.md -->
 <!-- constrained-by ./d1-writes.md -->
 <!-- constrained-by ./adr-json-each-membership.md -->
 
 ## Status
 
-Accepted
+Superseded by [Drizzle builds the SQL; the D1 helpers run it](./adr-drizzle-d1-execution.md) (2026-12-24)
 
 ## Context
 

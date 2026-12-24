@@ -2,7 +2,7 @@ import { RemoteActor, type ThreadStatus } from "@tstodon/domain";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 import { jsonStringArray, type RepositoryError, runD1 } from "./d1";
-import { listUnfollowedSilencedAuthorsJson } from "./generated/prisma/sql";
+import { listUnfollowedSilencedAuthorsJson } from "./db/queries/account-moderation";
 import { listSuppressedAuthors } from "./block-mute-store";
 import { listBlockedDomains } from "./domain-block-store";
 import { findRemoteActorsByUris } from "./remote-actor-store";

@@ -1,3 +1,7 @@
+import { eq, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { Context, Next } from "hono";
 import type { Result } from "neverthrow";
 import { z } from "zod";
@@ -32,10 +36,17 @@ export const findAppearance = async (
   accountId: string,
 ): Promise<Result<Appearance, RepositoryError>> =>
   runD1(async () => {
-    const found = await db
-      .prepare("SELECT color_scheme, contrast FROM account_appearance WHERE account_id = ? LIMIT 1")
-      .bind(accountId)
-      .first();
+    const found = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          color_scheme: t.accountAppearance.colorScheme,
+          contrast: t.accountAppearance.contrast,
+        })
+        .from(t.accountAppearance)
+        .where(eq(t.accountAppearance.accountId, accountId))
+        .limit(1),
+    ).first();
     const row = found === null ? undefined : parseRows(AppearanceRow, [found])[0];
     return row === undefined
       ? DEFAULT_APPEARANCE
@@ -48,17 +59,25 @@ export const saveAppearance = async (
   appearance: Appearance,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `INSERT INTO account_appearance (account_id, color_scheme, contrast, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT (account_id) DO UPDATE SET
-           color_scheme = excluded.color_scheme,
-           contrast = excluded.contrast,
-           updated_at = excluded.updated_at`,
-      )
-      .bind(accountId, appearance.colorScheme, appearance.contrast, nowIso())
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .insert(t.accountAppearance)
+        .values({
+          accountId: accountId,
+          colorScheme: appearance.colorScheme,
+          contrast: appearance.contrast,
+          updatedAt: nowIso(),
+        })
+        .onConflictDoUpdate({
+          target: t.accountAppearance.accountId,
+          set: {
+            colorScheme: sql`excluded.color_scheme`,
+            contrast: sql`excluded.contrast`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        }),
+    ).run();
   });
 
 /** The app background per scheme (`--color-bg-app`), for `<meta name="theme-color">`. */

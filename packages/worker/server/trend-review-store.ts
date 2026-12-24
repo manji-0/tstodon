@@ -1,3 +1,7 @@
+import { eq, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { err, ok, type Result } from "neverthrow";
 import { nowIso } from "./clock";
 import { z } from "zod";
@@ -24,10 +28,13 @@ export const listTrendReviews = async (
   kind: TrendKind,
 ): Promise<Result<ReadonlyMap<string, TrendState>, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare("SELECT target, state FROM trend_reviews WHERE kind = ?")
-      .bind(kind)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ target: t.trendReviews.target, state: t.trendReviews.state })
+        .from(t.trendReviews)
+        .where(eq(t.trendReviews.kind, kind)),
+    ).all();
     return new Map(
       parseRows(TrendReviewRow, results).flatMap(({ target, state }): [string, TrendState][] =>
         state === "Approved" || state === "Rejected" ? [[target, state]] : [],
@@ -61,14 +68,14 @@ export const setTrendReview = async (
   state: TrendState,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `INSERT INTO trend_reviews (kind, target, state, reviewed_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(kind, target) DO UPDATE SET
-           state = excluded.state,
-           reviewed_at = excluded.reviewed_at`,
-      )
-      .bind(kind, target, state, nowIso())
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .insert(t.trendReviews)
+        .values({ kind: kind, target: target, state: state, reviewedAt: nowIso() })
+        .onConflictDoUpdate({
+          target: [t.trendReviews.kind, t.trendReviews.target],
+          set: { state: sql`excluded.state`, reviewedAt: sql`excluded.reviewed_at` },
+        }),
+    ).run();
   });

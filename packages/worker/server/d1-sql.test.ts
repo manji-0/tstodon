@@ -1,18 +1,17 @@
+import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vite-plus/test";
-import { D1_MAX_BOUND_PARAMETERS, jsonStringArray, sqlInJsonEach } from "./d1";
+import { compileStatement, inJsonList, jsonValues } from "./db/builder";
+import * as t from "./db/schema";
+import { D1_MAX_BOUND_PARAMETERS, jsonStringArray } from "./d1";
 
-describe("sqlInJsonEach", () => {
-  it("uses a single bind for membership regardless of list size", () => {
-    const fragment = sqlInJsonEach();
-    expect(fragment).toBe("IN (SELECT value FROM json_each(?))");
-    expect(fragment.match(/\?/g)?.length).toBe(1);
-
-    // Historical cfwdon trap: trending cache size 200 > D1_MAX_BOUND_PARAMETERS.
-    const ids = Array.from({ length: 200 }, (_, i) => `status-${i}`);
-    const sql = `WHERE id ${sqlInJsonEach()}`;
-    expect(sql.match(/\?/g)?.length).toBe(1);
-    expect(ids.length).toBeGreaterThan(D1_MAX_BOUND_PARAMETERS);
-    expect(jsonStringArray(ids)).toContain("status-0");
+describe("membership in a JSON list", () => {
+  // Historical cfwdon trap: trending cache size 200 > D1_MAX_BOUND_PARAMETERS.
+  it("binds one value whatever the list's size", () => {
+    const json = jsonStringArray(
+      Array.from({ length: D1_MAX_BOUND_PARAMETERS * 2 }, (_, i) => `status-${i}`),
+    );
+    expect(compileStatement(sql`SELECT 1 WHERE 'a' IN ${jsonValues(json)}`).params).toEqual([json]);
+    expect(compileStatement(inJsonList(t.statuses.id, json)).params).toEqual([json]);
   });
 
   it("jsonStringArray encodes values as JSON text", () => {

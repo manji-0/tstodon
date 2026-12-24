@@ -1,26 +1,15 @@
-import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
-import { listUnfollowedSilencedAuthorsJson } from "./generated/prisma/sql";
-import { d1PrepareTyped } from "./typed-sql";
+import { queryPlan } from "../test/query-plan";
+import { listUnfollowedSilencedAuthorsJson } from "./db/queries/account-moderation";
 
-const PlanRow = z.object({ detail: z.string() });
-
-const plan = async (): Promise<string[]> => {
-  const typed = listUnfollowedSilencedAuthorsJson(
-    "viewer",
-    JSON.stringify(["account"]),
-    JSON.stringify(["https://remote.example/users/actor"]),
+const plan = (): Promise<string[]> =>
+  queryPlan(
+    listUnfollowedSilencedAuthorsJson(
+      "viewer",
+      JSON.stringify(["account"]),
+      JSON.stringify(["https://remote.example/users/actor"]),
+    ),
   );
-  const { results } = await d1PrepareTyped(env.DB, {
-    sql: `EXPLAIN QUERY PLAN ${typed.sql}`,
-    values: typed.values,
-  }).all();
-  return z
-    .array(PlanRow)
-    .parse(results)
-    .map((row) => row.detail);
-};
 
 describe("the silenced authors statement", () => {
   // The rows scanned are the listed ids and, per actor, its two hosts and their parent domains.

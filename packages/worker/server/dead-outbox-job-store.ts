@@ -14,7 +14,7 @@ import {
   deleteDeadOutboxJobs as deleteDeadOutboxJobsSql,
   listDeadOutboxJobs as listDeadOutboxJobsSql,
   upsertDeadOutboxJob as upsertDeadOutboxJobSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/outbox-dead-jobs";
 
 const DeadOutboxJobRowSchema = z.object({ id: z.string().min(1), body_json: z.string() });
 

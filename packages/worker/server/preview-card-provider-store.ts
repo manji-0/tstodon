@@ -1,7 +1,11 @@
+import { type SQL, sql } from "drizzle-orm";
+import { jsonValues } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
-import { jsonStringArray, parseRows, runD1, sqlInJsonEach, type RepositoryError } from "./d1";
+import { jsonStringArray, parseRows, runD1, type RepositoryError } from "./d1";
 import { type IdCursor, idCursorFragment, newestFirst } from "./id-cursor";
 import { trendingLinkPublishers } from "./trend-store";
 
@@ -15,7 +19,7 @@ export const PreviewCardProviderRow = z.object({
 });
 export type PreviewCardProviderRow = z.infer<typeof PreviewCardProviderRow>;
 
-const COLUMNS = "id, domain, trendable, reviewed_at, requested_review_at";
+const COLUMNS = sql`id, domain, trendable, reviewed_at, requested_review_at`;
 
 /** A page of providers, as `PreviewCardProvider.all.to_a_paginated_by_id`: newest id first. */
 export const listPreviewCardProviders = async (
@@ -25,13 +29,11 @@ export const listPreviewCardProviders = async (
 ): Promise<Result<PreviewCardProviderRow[], RepositoryError>> =>
   runD1(async () => {
     const fragment = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT ${COLUMNS} FROM preview_card_providers
-         WHERE true ${fragment.where} ${fragment.order} LIMIT ?`,
-      )
-      .bind(...fragment.binds, limit)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${COLUMNS} FROM preview_card_providers
+         WHERE true ${fragment.where} ${fragment.order} LIMIT ${limit}`,
+    ).all();
     return newestFirst(cursor, parseRows(PreviewCardProviderRow, results));
   });
 
@@ -47,18 +49,17 @@ export const reviewPreviewCardProvider = async (
 ): Promise<Result<PreviewCardProviderRow | undefined, RepositoryError>> =>
   runD1(async () => {
     const now = nowIso();
-    const { results } = await db
-      .prepare(
-        `UPDATE preview_card_providers SET trendable = ?, reviewed_at = ?, updated_at = ?
-         WHERE id = ? RETURNING ${COLUMNS}`,
-      )
-      .bind(trendable ? 1 : 0, now, now, id)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`UPDATE preview_card_providers SET trendable = ${trendable ? 1 : 0}, reviewed_at = ${now}, updated_at = ${now}
+         WHERE id = ${id} RETURNING ${COLUMNS}`,
+    ).all();
     return parseRows(PreviewCardProviderRow, results)[0];
   });
 
-/** The providers of the domains bound as a JSON array, each a seek on the unique `domain`. */
-export const PREVIEW_CARD_PROVIDERS_BY_DOMAIN_SQL = `SELECT ${COLUMNS} FROM preview_card_providers WHERE domain ${sqlInJsonEach()}`;
+/** The providers of the domains in a JSON array, each a seek on the unique `domain`. */
+export const previewCardProvidersByDomainSql = (domainsJson: string): SQL =>
+  sql`SELECT ${COLUMNS} FROM preview_card_providers WHERE domain IN ${jsonValues(domainsJson)}`;
 
 /** A DNS name holds at most 127 labels, so no provider's domain has more. */
 const MAX_DOMAIN_LABELS = 127;
@@ -84,10 +85,10 @@ const matchPreviewCardProviders = async (
   }
   return runD1(async () => {
     const candidates = new Set(unique.flatMap(domainVariants));
-    const { results } = await db
-      .prepare(PREVIEW_CARD_PROVIDERS_BY_DOMAIN_SQL)
-      .bind(jsonStringArray([...candidates]))
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      previewCardProvidersByDomainSql(jsonStringArray([...candidates])),
+    ).all();
     const byDomain = new Map(
       parseRows(PreviewCardProviderRow, results).map((row) => [row.domain, row]),
     );
@@ -138,13 +139,11 @@ export const recordTrendingPreviewCardProviders = async (
   }
   return runD1(async () => {
     const now = nowIso();
-    await db
-      .prepare(
-        `INSERT INTO preview_card_providers (domain, requested_review_at, created_at, updated_at)
-         SELECT value, ?1, ?1, ?1 FROM json_each(?2) WHERE true
+    await d1PrepareTyped(
+      db,
+      sql`INSERT INTO ${t.previewCardProviders} (domain, requested_review_at, created_at, updated_at)
+         SELECT value, ${now}, ${now}, ${now} FROM json_each(${jsonStringArray(unmatched)}) WHERE true
          ON CONFLICT(domain) DO NOTHING`,
-      )
-      .bind(now, jsonStringArray(unmatched))
-      .run();
+    ).run();
   });
 };

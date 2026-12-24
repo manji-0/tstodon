@@ -15,7 +15,7 @@ import {
   findInstanceActorKeys as findInstanceActorKeysSql,
   insertInstanceActorKeys as insertInstanceActorKeysSql,
   rotateInstanceActorKeys as rotateInstanceActorKeysSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/instance-actor-keys";
 import { generateAccountKeys } from "./keys";
 import { queryTyped, runTyped } from "./typed-sql";
 

@@ -6,7 +6,7 @@ import { type RepositoryError, runD1 } from "./d1";
 import {
   listOtherNoteReplies as listOtherNoteRepliesSql,
   listSelfNoteRepliesJson,
-} from "./generated/prisma/sql";
+} from "./db/queries/statuses";
 import { queryTyped } from "./typed-sql";
 
 /*

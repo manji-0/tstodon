@@ -1,3 +1,7 @@
+import { and, desc, eq, gte, lt, sql, type SQL } from "drizzle-orm";
+import { literal, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type {
   ApiAdminCohortJSON,
   ApiAdminDimensionDataJSON,
@@ -12,7 +16,7 @@ import type {
 import { Languages } from "@tstodon/core";
 import { z } from "zod";
 import { parseRows, runD1, type RepositoryError } from "./d1";
-import { dailyMediaAttachmentBytes as dailyMediaAttachmentBytesSql } from "./generated/prisma/sql";
+import { dailyMediaAttachmentBytes as dailyMediaAttachmentBytesSql } from "./db/queries/media-attachments";
 import { humanSize } from "./human-size";
 import { storedMediaBytes, totalStoredMediaBytes } from "./media-sizes";
 import { queryTyped } from "./typed-sql";
@@ -111,27 +115,13 @@ const CountRow = z.object({ n: z.number() });
 type DailyCounts = ReadonlyMap<string, number>;
 
 /** `SELECT substr(<column>, 1, 10) AS day, COUNT(...) AS n` grouped by day, over a range. */
-const dailyCounts = async (
-  db: D1Database,
-  sql: string,
-  binds: ReadonlyArray<string | number>,
-): Promise<DailyCounts> => {
-  const { results } = await db
-    .prepare(sql)
-    .bind(...binds)
-    .all();
+const dailyCounts = async (db: D1Database, statement: SQL): Promise<DailyCounts> => {
+  const { results } = await d1PrepareTyped(db, statement).all();
   return new Map(parseRows(DayCountRow, results).map((row) => [row.day, row.n]));
 };
 
-const count = async (
-  db: D1Database,
-  sql: string,
-  binds: ReadonlyArray<string | number>,
-): Promise<number> => {
-  const { results } = await db
-    .prepare(sql)
-    .bind(...binds)
-    .all();
+const count = async (db: D1Database, statement: SQL): Promise<number> => {
+  const { results } = await d1PrepareTyped(db, statement).all();
   return parseRows(CountRow, results)[0]?.n ?? 0;
 };
 
@@ -179,26 +169,19 @@ const bounds = (range: MetricsRange): [string, string] => [range.start, nextDay(
  * A remote actor's domain is its `host[:port]` authority. With
  * `include_subdomains`, subdomains of the domain match too.
  */
-const domainCondition = (
-  column: string,
-  domain: string,
-  includeSubdomains: boolean,
-): Readonly<{ sql: string; binds: string[] }> => {
+const domainCondition = (column: SQL, domain: string, includeSubdomains: boolean): SQL => {
   const host = domain.trim().toLowerCase();
   // `host` or `host:port`. No LIKE: D1 refuses a pattern over 50 bytes, and a
   // domain name may be longer.
-  const exact = `(lower(${column}) = ? OR substr(lower(${column}), 1, length(?) + 1) = ? || ':')`;
+  const exact = sql`(lower(${column}) = ${host} OR substr(lower(${column}), 1, length(${host}) + 1) = ${host} || ':')`;
   if (!includeSubdomains) {
-    return { sql: exact, binds: [host, host, host] };
+    return exact;
   }
   // `….host` or `….host:port`.
-  return {
-    sql: `(${exact} OR substr(lower(${column}), -length(?) - 1) = '.' || ? OR instr(lower(${column}), '.' || ? || ':') > 0)`,
-    binds: [host, host, host, host, host, host],
-  };
+  return sql`(${exact} OR substr(lower(${column}), -length(${host}) - 1) = '.' || ${host} OR instr(lower(${column}), '.' || ${host} || ':') > 0)`;
 };
 
-const INTERACTIONS_SQL = `
+const interactionsSql = (from: string, to: string): SQL => sql`
   SELECT substr(at, 1, 10) AS day, COUNT(*) AS n FROM (
     SELECT created_at AS at FROM favourites WHERE local_status_id IS NOT NULL
     UNION ALL
@@ -209,7 +192,7 @@ const INTERACTIONS_SQL = `
     SELECT created_at FROM statuses WHERE kind <> 'LocalNote' AND reblog_of_id IS NOT NULL
     UNION ALL
     SELECT created_at FROM statuses WHERE kind = 'LocalNote' AND in_reply_to_id IS NOT NULL
-  ) WHERE at >= ? AND at < ? GROUP BY day`;
+  ) WHERE at >= ${from} AND at < ${to} GROUP BY day`;
 
 /** One use of a tag: who, from where, when, in which language. */
 type TagUse = Readonly<{ account: string; server: string; day: string; language: string | null }>;
@@ -245,27 +228,49 @@ const tagUses = async (
   }
   const [from, to] = bounds(range);
   const [local, remote] = await Promise.all([
-    db
-      .prepare(
-        `SELECT s.account_id, s.created_at, s.language FROM local_status_tags t
-         JOIN statuses s ON s.id = t.status_id
-         WHERE t.tag = ? AND s.kind = 'LocalNote' AND s.visibility IN ('public', 'unlisted')
-           AND s.created_at >= ? AND s.created_at < ?
-         ORDER BY t.status_id DESC LIMIT ?`,
-      )
-      .bind(name, from, to, TAG_SCAN_LIMIT)
-      .all(),
-    db
-      .prepare(
-        `SELECT r.actor_uri, r.published_at AS at, r.language, a.domain
-         FROM remote_status_tags t
-         JOIN remote_statuses r ON r.id = t.status_id
-         LEFT JOIN remote_actors a ON a.actor_uri = r.actor_uri
-         WHERE t.tag = ? AND r.published_at >= ? AND r.published_at < ?
-         LIMIT ?`,
-      )
-      .bind(name, from, to, TAG_SCAN_LIMIT)
-      .all(),
+    d1PrepareTyped(
+      db,
+      qb
+        .select({
+          account_id: t.statuses.accountId,
+          created_at: t.statuses.createdAt,
+          language: t.statuses.language,
+        })
+        .from(t.localStatusTags)
+        .innerJoin(t.statuses, eq(t.statuses.id, t.localStatusTags.statusId))
+        .where(
+          and(
+            eq(t.localStatusTags.tag, name),
+            eq(t.statuses.kind, literal("LocalNote")),
+            sql`${t.statuses.visibility} IN ('public', 'unlisted')`,
+            gte(t.statuses.createdAt, from),
+            lt(t.statuses.createdAt, to),
+          ),
+        )
+        .orderBy(desc(t.localStatusTags.statusId))
+        .limit(TAG_SCAN_LIMIT),
+    ).all(),
+    d1PrepareTyped(
+      db,
+      qb
+        .select({
+          actor_uri: t.remoteStatuses.actorUri,
+          at: sql`${t.remoteStatuses.publishedAt}`.as("at"),
+          language: t.remoteStatuses.language,
+          domain: t.remoteActors.domain,
+        })
+        .from(t.remoteStatusTags)
+        .innerJoin(t.remoteStatuses, eq(t.remoteStatuses.id, t.remoteStatusTags.statusId))
+        .leftJoin(t.remoteActors, eq(t.remoteActors.actorUri, t.remoteStatuses.actorUri))
+        .where(
+          and(
+            eq(t.remoteStatusTags.tag, name),
+            gte(t.remoteStatuses.publishedAt, from),
+            lt(t.remoteStatuses.publishedAt, to),
+          ),
+        )
+        .limit(TAG_SCAN_LIMIT),
+    ).all(),
   ]);
   return [
     ...parseRows(LocalTagRow, local.results).map((row) => ({
@@ -345,8 +350,8 @@ export type MeasureParams = Readonly<{
   includeSubdomains?: boolean | undefined;
 }>;
 
-const ACTOR_DOMAIN_SQL = (condition: string) =>
-  `SELECT actor_uri FROM remote_actors WHERE ${condition}`;
+const actorDomainSql = (condition: SQL): SQL =>
+  sql`SELECT actor_uri FROM remote_actors WHERE ${condition}`;
 
 /** One measure, or `undefined` when it lacks the parameter it needs. */
 const measure = async (
@@ -356,56 +361,58 @@ const measure = async (
   params: MeasureParams,
   localDomain: string,
 ): Promise<ApiAdminMeasureJSON> => {
-  const day = (column: string) => `substr(${column}, 1, 10)`;
+  const day = (column: string): SQL => sql`substr(${sql.raw(column)}, 1, 10)`;
   switch (key) {
     case "new_users":
-      return timedMeasure(key, range, (r) =>
-        dailyCounts(
+      return timedMeasure(key, range, (r) => {
+        const [from, to] = bounds(r);
+        return dailyCounts(
           db,
-          `SELECT ${day("created_at")} AS day, COUNT(*) AS n FROM accounts
-           WHERE created_at >= ? AND created_at < ? GROUP BY day`,
-          bounds(r),
-        ),
-      );
+          sql`SELECT ${day("created_at")} AS day, COUNT(*) AS n FROM accounts
+           WHERE created_at >= ${from} AND created_at < ${to} GROUP BY day`,
+        );
+      });
     case "active_users":
       return timedMeasure(
         key,
         range,
-        (r) =>
-          dailyCounts(
+        (r) => {
+          const [from, to] = bounds(r);
+          return dailyCounts(
             db,
-            `SELECT day, COUNT(*) AS n FROM account_activity_days
-             WHERE day >= ? AND day < ? GROUP BY day`,
-            bounds(r),
-          ),
-        (r) =>
-          count(
+            sql`SELECT day, COUNT(*) AS n FROM account_activity_days
+             WHERE day >= ${from} AND day < ${to} GROUP BY day`,
+          );
+        },
+        (r) => {
+          const [from, to] = bounds(r);
+          return count(
             db,
-            `SELECT COUNT(DISTINCT account_id) AS n FROM account_activity_days
-             WHERE day >= ? AND day < ?`,
-            bounds(r),
-          ),
+            sql`SELECT COUNT(DISTINCT account_id) AS n FROM account_activity_days
+             WHERE day >= ${from} AND day < ${to}`,
+          );
+        },
       );
     case "interactions":
-      return timedMeasure(key, range, (r) => dailyCounts(db, INTERACTIONS_SQL, bounds(r)));
+      return timedMeasure(key, range, (r) => dailyCounts(db, interactionsSql(...bounds(r))));
     case "opened_reports":
-      return timedMeasure(key, range, (r) =>
-        dailyCounts(
+      return timedMeasure(key, range, (r) => {
+        const [from, to] = bounds(r);
+        return dailyCounts(
           db,
-          `SELECT ${day("created_at")} AS day, COUNT(*) AS n FROM reports
-           WHERE created_at >= ? AND created_at < ? GROUP BY day`,
-          bounds(r),
-        ),
-      );
+          sql`SELECT ${day("created_at")} AS day, COUNT(*) AS n FROM reports
+           WHERE created_at >= ${from} AND created_at < ${to} GROUP BY day`,
+        );
+      });
     case "resolved_reports":
-      return timedMeasure(key, range, (r) =>
-        dailyCounts(
+      return timedMeasure(key, range, (r) => {
+        const [from, to] = bounds(r);
+        return dailyCounts(
           db,
-          `SELECT ${day("action_taken_at")} AS day, COUNT(*) AS n FROM reports
-           WHERE action_taken_at >= ? AND action_taken_at < ? GROUP BY day`,
-          bounds(r),
-        ),
-      );
+          sql`SELECT ${day("action_taken_at")} AS day, COUNT(*) AS n FROM reports
+           WHERE action_taken_at >= ${from} AND action_taken_at < ${to} GROUP BY day`,
+        );
+      });
     case "tag_accounts":
     case "tag_uses":
     case "tag_servers":
@@ -492,43 +499,46 @@ const instanceMeasure = async (
   if (domain.length === 0) {
     return { key, unit: null, total: "0", data: seriesOf(range, new Map()) };
   }
-  const where = domainCondition("domain", domain, params.includeSubdomains === true);
-  const actors = ACTOR_DOMAIN_SQL(where.sql);
-  const queries: Record<typeof key, Readonly<{ table: string; column: string; filter: string }>> = {
-    instance_accounts: { table: "remote_actors", column: "created_at", filter: where.sql },
+  const where = domainCondition(sql`domain`, domain, params.includeSubdomains === true);
+  const actors = actorDomainSql(where);
+  const queries: Record<typeof key, Readonly<{ table: string; column: string; filter: SQL }>> = {
+    instance_accounts: { table: "remote_actors", column: "created_at", filter: where },
     instance_statuses: {
       table: "remote_statuses",
       column: "published_at",
-      filter: `actor_uri IN (${actors})`,
+      filter: sql`actor_uri IN (${actors})`,
     },
     instance_follows: {
       table: "outbound_follows",
       column: "created_at",
-      filter: `state = 'Accepted' AND actor_uri IN (${actors})`,
+      filter: sql`state = 'Accepted' AND actor_uri IN (${actors})`,
     },
     instance_followers: {
       table: "remote_follows",
       column: "created_at",
-      filter: `follow_kind = 'Accepted' AND remote_actor_uri IN (${actors})`,
+      filter: sql`follow_kind = 'Accepted' AND remote_actor_uri IN (${actors})`,
     },
     instance_reports: {
       table: "reports",
       column: "created_at",
-      filter: `target_actor_uri IN (${actors})`,
+      filter: sql`target_actor_uri IN (${actors})`,
     },
   };
   const { table, column, filter } = queries[key];
+  const from = sql.raw(table);
+  const at = sql.raw(column);
   return storedMeasure(
     key,
     range,
-    (r) =>
-      dailyCounts(
+    (r) => {
+      const [start, end] = bounds(r);
+      return dailyCounts(
         db,
-        `SELECT substr(${column}, 1, 10) AS day, COUNT(*) AS n FROM ${table}
-         WHERE ${filter} AND ${column} >= ? AND ${column} < ? GROUP BY day`,
-        [...where.binds, ...bounds(r)],
-      ),
-    () => count(db, `SELECT COUNT(*) AS n FROM ${table} WHERE ${filter}`, where.binds),
+        sql`SELECT substr(${at}, 1, 10) AS day, COUNT(*) AS n FROM ${from}
+         WHERE ${filter} AND ${at} >= ${start} AND ${at} < ${end} GROUP BY day`,
+      );
+    },
+    () => count(db, sql`SELECT COUNT(*) AS n FROM ${from} WHERE ${filter}`),
   );
 };
 
@@ -553,13 +563,9 @@ const KeyCountRow = z.object({ key: z.string(), n: z.number() });
 
 const keyCounts = async (
   db: D1Database,
-  sql: string,
-  binds: ReadonlyArray<string | number>,
+  statement: SQL,
 ): Promise<Array<Readonly<{ key: string; n: number }>>> => {
-  const { results } = await db
-    .prepare(sql)
-    .bind(...binds)
-    .all();
+  const { results } = await d1PrepareTyped(db, statement).all();
   return parseRows(KeyCountRow, results);
 };
 
@@ -610,19 +616,17 @@ const dimension = async (
         data: languageData(
           await keyCounts(
             db,
-            `SELECT language AS key, COUNT(*) AS n FROM statuses
+            sql`SELECT language AS key, COUNT(*) AS n FROM statuses
              WHERE kind = 'LocalNote' AND language IS NOT NULL AND language <> ''
-               AND created_at >= ? AND created_at < ?
-             GROUP BY language ORDER BY n DESC, language LIMIT ?`,
-            [from, to, limit],
+               AND created_at >= ${from} AND created_at < ${to}
+             GROUP BY language ORDER BY n DESC, language LIMIT ${limit}`,
           ),
         ),
       };
     case "sources": {
       const signUps = await count(
         db,
-        `SELECT COUNT(*) AS n FROM accounts WHERE created_at >= ? AND created_at < ?`,
-        [from, to],
+        sql`SELECT COUNT(*) AS n FROM accounts WHERE created_at >= ${from} AND created_at < ${to}`,
       );
       return {
         key,
@@ -635,11 +639,10 @@ const dimension = async (
         data: plainData(
           await keyCounts(
             db,
-            `SELECT lower(a.domain) AS key, COUNT(*) AS n FROM remote_statuses r
+            sql`SELECT lower(a.domain) AS key, COUNT(*) AS n FROM remote_statuses r
              JOIN remote_actors a ON a.actor_uri = r.actor_uri
-             WHERE r.published_at >= ? AND r.published_at < ?
-             GROUP BY lower(a.domain) ORDER BY n DESC, key LIMIT ?`,
-            [from, to, limit],
+             WHERE r.published_at >= ${from} AND r.published_at < ${to}
+             GROUP BY lower(a.domain) ORDER BY n DESC, key LIMIT ${limit}`,
           ),
         ),
       };
@@ -647,7 +650,7 @@ const dimension = async (
       // D1 reports the database size after each query; the bucket's share is
       // the sum of the recorded object sizes (Mastodon's `media` entry).
       const [result, stored] = await Promise.all([
-        db.prepare("SELECT 1").all(),
+        d1PrepareTyped(db, sql`SELECT 1`).all(),
         storedMediaBytes(db),
       ]);
       if (stored.isErr()) {
@@ -717,7 +720,7 @@ const dimension = async (
       if (domain.length === 0) {
         return { key, data: [] };
       }
-      const where = domainCondition("a.domain", domain, params.includeSubdomains === true);
+      const where = domainCondition(sql`a.domain`, domain, params.includeSubdomains === true);
       if (key === "instance_accounts") {
         // The domain's accounts most followed from here, as Mastodon's (by followers).
         return {
@@ -725,11 +728,10 @@ const dimension = async (
           data: plainData(
             await keyCounts(
               db,
-              `SELECT a.username AS key, COUNT(f.id) AS n FROM remote_actors a
+              sql`SELECT a.username AS key, COUNT(f.id) AS n FROM remote_actors a
                LEFT JOIN outbound_follows f ON f.actor_uri = a.actor_uri AND f.state = 'Accepted'
-               WHERE ${where.sql}
-               GROUP BY a.actor_uri ORDER BY n DESC, a.username LIMIT ?`,
-              [...where.binds, limit],
+               WHERE ${where}
+               GROUP BY a.actor_uri ORDER BY n DESC, a.username LIMIT ${limit}`,
             ),
           ),
         };
@@ -739,12 +741,11 @@ const dimension = async (
         data: languageData(
           await keyCounts(
             db,
-            `SELECT r.language AS key, COUNT(*) AS n FROM remote_statuses r
+            sql`SELECT r.language AS key, COUNT(*) AS n FROM remote_statuses r
              JOIN remote_actors a ON a.actor_uri = r.actor_uri
-             WHERE ${where.sql} AND r.language IS NOT NULL AND r.language <> ''
-               AND r.published_at >= ? AND r.published_at < ?
-             GROUP BY r.language ORDER BY n DESC, r.language LIMIT ?`,
-            [...where.binds, from, to, limit],
+             WHERE ${where} AND r.language IS NOT NULL AND r.language <> ''
+               AND r.published_at >= ${from} AND r.published_at < ${to}
+             GROUP BY r.language ORDER BY n DESC, r.language LIMIT ${limit}`,
           ),
         ),
       };
@@ -805,18 +806,28 @@ export const adminRetention = async (
     const first = periods[0] ?? range.start;
     const [from, to] = [first, nextDay(range.end)];
     const [members, activity] = await Promise.all([
-      db
-        .prepare(`SELECT id, created_at FROM accounts WHERE created_at >= ? AND created_at < ?`)
-        .bind(from, to)
-        .all(),
-      db
-        .prepare(
-          `SELECT d.account_id, d.day FROM account_activity_days d
-           JOIN accounts a ON a.id = d.account_id
-           WHERE a.created_at >= ? AND a.created_at < ? AND d.day >= ? AND d.day < ?`,
-        )
-        .bind(from, to, from, to)
-        .all(),
+      d1PrepareTyped(
+        db,
+        qb
+          .select({ id: t.accounts.id, created_at: t.accounts.createdAt })
+          .from(t.accounts)
+          .where(and(gte(t.accounts.createdAt, from), lt(t.accounts.createdAt, to))),
+      ).all(),
+      d1PrepareTyped(
+        db,
+        qb
+          .select({ account_id: t.accountActivityDays.accountId, day: t.accountActivityDays.day })
+          .from(t.accountActivityDays)
+          .innerJoin(t.accounts, eq(t.accounts.id, t.accountActivityDays.accountId))
+          .where(
+            and(
+              gte(t.accounts.createdAt, from),
+              lt(t.accounts.createdAt, to),
+              gte(t.accountActivityDays.day, from),
+              lt(t.accountActivityDays.day, to),
+            ),
+          ),
+      ).all(),
     ]);
     const cohortOf = new Map(
       parseRows(CohortMemberRow, members.results).map((row) => [

@@ -11,18 +11,22 @@ import {
   deleteAccountNote as deleteAccountNoteSql,
   findAccountNote as findAccountNoteSql,
   findAccountNotesOfTargetsJson as findAccountNotesOfTargetsJsonSql,
-  findActiveMutesOfTargetsJson as findActiveMutesOfTargetsJsonSql,
-  findActorDomainBlocksJson as findActorDomainBlocksJsonSql,
+  upsertAccountNote as upsertAccountNoteSql,
+} from "./db/queries/account-notes";
+import {
   findBlockersOfTargetJson as findBlockersOfTargetJsonSql,
   findBlocksOfTargetsJson as findBlocksOfTargetsJsonSql,
-  findEndorsementsOfTargetsJson as findEndorsementsOfTargetsJsonSql,
+} from "./db/queries/blocks";
+import { findEndorsementsOfTargetsJson as findEndorsementsOfTargetsJsonSql } from "./db/queries/endorsements";
+import {
   findFollowKindsFromFollowersJson as findFollowKindsFromFollowersJsonSql,
   findFollowKindsToTargetsJson as findFollowKindsToTargetsJsonSql,
-  findOutboundFollowsJson as findOutboundFollowsJsonSql,
-  findRemoteBlocksOfAccountJson as findRemoteBlocksOfAccountJsonSql,
-  findRemoteFollowsJson as findRemoteFollowsJsonSql,
-  upsertAccountNote as upsertAccountNoteSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/follows";
+import { findActiveMutesOfTargetsJson as findActiveMutesOfTargetsJsonSql } from "./db/queries/mutes";
+import { findOutboundFollowsJson as findOutboundFollowsJsonSql } from "./db/queries/outbound-follows";
+import { findActorDomainBlocksJson as findActorDomainBlocksJsonSql } from "./db/queries/remote-actors";
+import { findRemoteBlocksOfAccountJson as findRemoteBlocksOfAccountJsonSql } from "./db/queries/remote-blocks";
+import { findRemoteFollowsJson as findRemoteFollowsJsonSql } from "./db/queries/remote-follows";
 
 const NoteRow = z.object({ note: z.string() });
 

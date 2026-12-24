@@ -1,3 +1,7 @@
+import { eq, sql, type SQL } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { type QuoteApprovalPolicy, type Visibility } from "@tstodon/domain";
 import type { Result } from "neverthrow";
 import { z } from "zod";
@@ -21,10 +25,17 @@ export const findComposeDefaults = async (
   accountId: string,
 ): Promise<Result<ComposeDefaults, RepositoryError>> =>
   runD1(async () => {
-    const found = await db
-      .prepare("SELECT default_language, default_sensitive FROM accounts WHERE id = ? LIMIT 1")
-      .bind(accountId)
-      .first();
+    const found = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          default_language: t.accounts.defaultLanguage,
+          default_sensitive: t.accounts.defaultSensitive,
+        })
+        .from(t.accounts)
+        .where(eq(t.accounts.id, accountId))
+        .limit(1),
+    ).first();
     const row = parseRows(ComposeDefaultsRow, [found])[0];
     return {
       language:
@@ -49,29 +60,24 @@ export const updateAccountDefaults = async (
   }>,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    const assignments: string[] = [];
-    const binds: Array<string | null> = [];
+    const assignments: SQL[] = [];
     if (input.visibility) {
-      assignments.push("default_post_visibility = ?");
-      binds.push(visibilitySql(input.visibility));
+      assignments.push(sql`default_post_visibility = ${visibilitySql(input.visibility)}`);
     }
     if (input.quotePolicy) {
-      assignments.push("default_quote_policy = ?");
-      binds.push(quotePolicySql(input.quotePolicy));
+      assignments.push(sql`default_quote_policy = ${quotePolicySql(input.quotePolicy)}`);
     }
     if (input.language !== undefined) {
-      assignments.push("default_language = ?");
-      binds.push(input.language);
+      assignments.push(sql`default_language = ${input.language}`);
     }
     if (input.sensitive !== undefined) {
-      assignments.push("default_sensitive = ?");
-      binds.push(input.sensitive ? "1" : "0");
+      assignments.push(sql`default_sensitive = ${input.sensitive ? "1" : "0"}`);
     }
     if (assignments.length === 0) {
       return;
     }
-    await db
-      .prepare(`UPDATE accounts SET ${assignments.join(", ")}, updated_at = ? WHERE id = ?`)
-      .bind(...binds, nowIso(), accountId)
-      .run();
+    await d1PrepareTyped(
+      db,
+      sql`UPDATE accounts SET ${sql.join(assignments, sql`, `)}, updated_at = ${nowIso()} WHERE id = ${accountId}`,
+    ).run();
   });

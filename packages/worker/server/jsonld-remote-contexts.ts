@@ -1,3 +1,4 @@
+import { type SQL, sql } from "drizzle-orm";
 import type { InstanceIdentity } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -5,6 +6,7 @@ import { parseRows, type RepositoryError, runD1, runD1Batch } from "./d1";
 import { type FederatedHostOptions, fetchJsonLdContext } from "./federated-fetch";
 import { parseJsonColumn } from "./json-column";
 import type { RemoteContexts } from "./ld-signature";
+import { d1PrepareTyped } from "./typed-sql";
 
 /** How long a fetched context is kept, as Mastodon's `jsonld:context:<url>` cache entry. */
 export const JSONLD_CONTEXT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -16,10 +18,10 @@ export const JSONLD_CONTEXT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
  */
 export const MAX_REMOTE_CONTEXTS = 5;
 
-export const FIND_JSONLD_CONTEXT_SQL =
-  "SELECT document_json FROM jsonld_contexts WHERE url = ? AND fetched_at >= ?";
-export const DELETE_EXPIRED_JSONLD_CONTEXTS_SQL =
-  "DELETE FROM jsonld_contexts WHERE fetched_at < ?";
+export const findJsonLdContextSql = (url: string, fetchedSince: string): SQL =>
+  sql`SELECT document_json FROM jsonld_contexts WHERE url = ${url} AND fetched_at >= ${fetchedSince}`;
+export const deleteExpiredJsonLdContextsSql = (expiredBefore: string): SQL =>
+  sql`DELETE FROM jsonld_contexts WHERE fetched_at < ${expiredBefore}`;
 
 const ContextRow = z.object({ document_json: z.string() });
 const ContextDocument = z.record(z.string(), z.unknown());
@@ -31,7 +33,7 @@ export const findJsonLdContext = async (
   fetchedSince: string,
 ): Promise<Result<Readonly<Record<string, unknown>> | undefined, RepositoryError>> => {
   const rows = await runD1(async () => {
-    const found = await db.prepare(FIND_JSONLD_CONTEXT_SQL).bind(url, fetchedSince).all();
+    const found = await d1PrepareTyped(db, findJsonLdContextSql(url, fetchedSince)).all();
     return parseRows(ContextRow, found.results);
   });
   if (rows.isErr()) {
@@ -53,14 +55,13 @@ export const storeJsonLdContext = (
   expiredBefore: string,
 ): Promise<Result<D1Result[], RepositoryError>> =>
   runD1Batch(db, [
-    db.prepare(DELETE_EXPIRED_JSONLD_CONTEXTS_SQL).bind(expiredBefore),
-    db
-      .prepare(
-        `INSERT INTO jsonld_contexts (url, document_json, fetched_at) VALUES (?, ?, ?)
+    d1PrepareTyped(db, deleteExpiredJsonLdContextsSql(expiredBefore)),
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO jsonld_contexts (url, document_json, fetched_at) VALUES (${url}, ${documentJson}, ${fetchedAt})
          ON CONFLICT (url) DO UPDATE SET document_json = excluded.document_json,
            fetched_at = excluded.fetched_at`,
-      )
-      .bind(url, documentJson, fetchedAt),
+    ),
   ]);
 
 /**

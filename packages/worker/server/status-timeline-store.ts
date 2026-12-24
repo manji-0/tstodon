@@ -1,13 +1,14 @@
+import { type SQL, sql } from "drizzle-orm";
 import type { LocalStatus as LocalStatusValue } from "@tstodon/domain";
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
-import { SUPPRESSED_ACCOUNT_IDS_SQL } from "./block-mute-store";
+import { suppressedAccountIds } from "./block-mute-store";
 import {
-  EXCLUSIVE_LIST_MEMBER_ACCOUNTS_SQL,
-  FEED_LANGUAGES_SQL,
+  exclusiveListMemberAccounts,
   FEED_SUSPENDED_AUTHORS_SQL,
+  feedLanguagesSql,
   feedLocalMentionsSql,
   feedLocalReblogsSql,
   feedLocalRepliesSql,
@@ -23,16 +24,17 @@ import {
   readPageInWindows,
 } from "./id-cursor";
 import { hydrateStatusRows, STATUS_PAGE_SELECT } from "./status-store";
+import { d1PrepareTyped } from "./typed-sql";
 
 /** Authors silenced or suspended by an admin are hidden from public surfaces. */
-export const MODERATED_ACCOUNTS_SQL = `AND account_id NOT IN (SELECT account_id FROM account_moderation)`;
+export const MODERATED_ACCOUNTS_SQL = sql`AND account_id NOT IN (SELECT account_id FROM account_moderation)`;
 
 /**
  * Mastodon's `Account.searchable` also drops unapproved local accounts, so
  * trends (unlike the public timeline) skip pending ones. The directory and
  * account search carry the same rule in their own SQL.
  */
-export const SEARCHABLE_ACCOUNTS_SQL = `AND account_id NOT IN (SELECT account_id FROM account_flags WHERE pending <> 0)`;
+export const SEARCHABLE_ACCOUNTS_SQL = sql`AND account_id NOT IN (SELECT account_id FROM account_flags WHERE pending <> 0)`;
 
 export type StatusCursor = IdCursor;
 
@@ -44,12 +46,12 @@ export const cursorFragment = idCursorFragment;
  * reply keeps whom it answers after its parent is deleted, as Mastodon's
  * `reply` flag stays.
  */
-const WITHOUT_REPLIES_SQL = `(in_reply_to_account_id = account_id OR (
+const WITHOUT_REPLIES_SQL = sql`(in_reply_to_account_id = account_id OR (
   in_reply_to_id IS NULL AND in_reply_to_uri IS NULL
   AND in_reply_to_account_id IS NULL AND in_reply_to_actor_uri IS NULL))`;
 
 /** Media-only timelines keep statuses with an attachment, as `only_media` asks. */
-export const WITH_MEDIA_SQL = `AND id IN (SELECT status_id FROM media_attachments WHERE status_id IS NOT NULL)`;
+export const WITH_MEDIA_SQL = sql`AND id IN (SELECT status_id FROM media_attachments WHERE status_id IS NOT NULL)`;
 
 /**
  * Public local notes, without the authors `viewerId` must not see. Boosts and
@@ -64,24 +66,16 @@ export const listPublicStatuses = async (
   onlyMedia = false,
 ): Promise<Result<LocalStatusValue[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = cursorFragment(cursor);
-    const media = onlyMedia ? WITH_MEDIA_SQL : "";
-    const { results } = await db
-      .prepare(
-        `SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE kind = 'LocalNote' AND visibility = 'public'
+    const { where, order } = cursorFragment(cursor);
+    const media = onlyMedia ? WITH_MEDIA_SQL : sql``;
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE kind = 'LocalNote' AND visibility = 'public'
          AND ${WITHOUT_REPLIES_SQL} ${MODERATED_ACCOUNTS_SQL}
-         AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL} ${media} ${where} ${order} LIMIT ?`,
-      )
-      .bind(...suppressedBinds(viewerId), ...binds, limit)
-      .all();
+         AND account_id NOT IN ${suppressedAccountIds(viewerId ?? "", nowIso())} ${media} ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return hydrateStatusRows(db, results ?? []);
   });
-
-/** `SUPPRESSED_ACCOUNT_IDS_SQL`'s binds; an anonymous viewer suppresses nobody. */
-export const suppressedBinds = (viewerId: string | undefined): string[] => {
-  const viewer = viewerId ?? "";
-  return [viewer, viewer, viewer, nowIso()];
-};
 
 /**
  * The page's horizon over the viewer's followed hashtags
@@ -98,11 +92,7 @@ export const findFollowedTagHorizon = async (
     return ok(undefined);
   }
   return runD1(async () => {
-    const { sql, binds } = followedTagHorizonSql(viewerId, cursor, limit);
-    const row = await db
-      .prepare(sql)
-      .bind(...binds)
-      .first();
+    const row = await d1PrepareTyped(db, followedTagHorizonSql(viewerId, cursor, limit)).first();
     const [parsed] = parseRows(HorizonRow, row === null ? [] : [row]);
     return parsed?.horizon ?? undefined;
   });
@@ -135,9 +125,9 @@ const homeStatusRows = async (
   horizon: string | undefined,
   now: string,
 ): Promise<unknown[]> => {
-  const suppressed = `AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
+  const suppressed = sql`AND account_id NOT IN ${suppressedAccountIds(accountId, now)}
        ${FEED_SUSPENDED_AUTHORS_SQL}`;
-  const { where, order, binds } = cursorFragment(cursor);
+  const { where, order } = cursorFragment(cursor);
   const reblogs = feedLocalReblogsSql(accountId, now);
   const mentions = feedLocalMentionsSql(accountId, now);
   const tagged = followedTagNoteIdsSql("Local", accountId, now, cursor, horizon);
@@ -150,42 +140,20 @@ const homeStatusRows = async (
   // `filter_from_tags?`, which has none of those rules.
   // The page's ids are picked first: that sorts every candidate of the
   // window, and only the page's rows are to read their media.
-  const sql = `SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
+  const statement = sql`SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
        SELECT id FROM statuses
-       WHERE (account_id = ? OR (account_id IN (
-         SELECT target_account_id FROM follows WHERE follower_account_id = ? AND kind = 'Accepted'
+       WHERE (account_id = ${accountId} OR (account_id IN (
+         SELECT target_account_id FROM follows WHERE follower_account_id = ${accountId} AND kind = 'Accepted'
        ) AND (visibility NOT IN ('direct', 'limited') OR EXISTS (
-         SELECT 1 FROM status_mentions m WHERE m.status_id = statuses.id AND m.account_id = ?
-       )) ${replies.sql}
-         AND account_id NOT IN ${EXCLUSIVE_LIST_MEMBER_ACCOUNTS_SQL}
-         ${FEED_LANGUAGES_SQL}) OR id IN ${tagged.sql})
+         SELECT 1 FROM status_mentions m WHERE m.status_id = statuses.id AND m.account_id = ${accountId}
+       )) ${replies}
+         AND account_id NOT IN ${exclusiveListMemberAccounts(accountId)}
+         ${feedLanguagesSql(accountId)}) OR id IN ${tagged})
        ${suppressed}
-       ${reblogs.sql}
-       ${mentions.sql}
-       ${where} ${order} LIMIT ?) ${order}`;
-  const { results } = await db
-    .prepare(sql)
-    .bind(
-      accountId,
-      accountId,
-      accountId,
-      ...replies.binds,
-      // Exclusive lists: the viewer.
-      accountId,
-      // `FEED_LANGUAGES_SQL`: the viewer.
-      accountId,
-      ...tagged.binds,
-      // `SUPPRESSED_ACCOUNT_IDS_SQL` takes the viewer twice and its clock.
-      accountId,
-      accountId,
-      accountId,
-      now,
-      ...reblogs.binds,
-      ...mentions.binds,
-      ...binds,
-      limit,
-    )
-    .all();
+       ${reblogs}
+       ${mentions}
+       ${where} ${order} LIMIT ${limit}) ${order}`;
+  const { results } = await d1PrepareTyped(db, statement).all();
   return results ?? [];
 };
 
@@ -219,7 +187,7 @@ export const listAccountStatusesFiltered = async (
   runD1(async () => {
     const tagged = filters.tagged?.replace(/^#/, "") ?? "";
     const viewer = viewerId ?? "";
-    const { where, order, binds } = cursorFragment(filters.cursor);
+    const { where, order } = cursorFragment(filters.cursor);
     // Pins drive the read from their own index, so a page does not walk every
     // status of the account. Mastodon's `pinned_statuses` orders by pin time,
     // and `to_a_paginated_by_id` by id within it, or by id alone for a
@@ -227,64 +195,40 @@ export const listAccountStatusesFiltered = async (
     const source =
       filters.pinned === true
         ? {
-            sql: `(SELECT s.*, p.created_at AS pinned_at FROM status_pins p
+            from: sql`(SELECT s.*, p.created_at AS pinned_at FROM status_pins p
               CROSS JOIN statuses s ON s.id = p.status_id
-              WHERE p.account_id = ?) AS statuses`,
-            binds: [accountId],
+              WHERE p.account_id = ${accountId}) AS statuses`,
             order: idCursorBounds(filters.cursor).ascending
               ? order
-              : "ORDER BY pinned_at DESC, id DESC",
+              : sql`ORDER BY pinned_at DESC, id DESC`,
           }
-        : { sql: "statuses", binds: [], order };
+        : { from: sql`statuses`, order };
     const reblogs = reblogOfShownAuthorSql(viewer, nowIso());
-    const sql = `SELECT ${STATUS_PAGE_SELECT} FROM ${source.sql}
-         WHERE account_id = ?
-           AND (account_id = ? OR (
+    // The viewer and author are bound rather than read off each row, so SQLite
+    // checks the block and follow once.
+    const statement = sql`SELECT ${STATUS_PAGE_SELECT} FROM ${source.from}
+         WHERE account_id = ${accountId}
+           AND (account_id = ${viewer} OR (
              NOT EXISTS (
-               SELECT 1 FROM blocks WHERE blocker_account_id = ? AND target_account_id = ?
+               SELECT 1 FROM blocks WHERE blocker_account_id = ${accountId} AND target_account_id = ${viewer}
              )
              AND (
                visibility IN ('public', 'unlisted')
                OR (visibility = 'private' AND EXISTS (
                  SELECT 1 FROM follows
-                 WHERE follower_account_id = ? AND target_account_id = ? AND kind = 'Accepted'
+                 WHERE follower_account_id = ${viewer} AND target_account_id = ${accountId} AND kind = 'Accepted'
                ))
-               OR (? = 0 AND id IN (SELECT status_id FROM status_mentions WHERE account_id = ?))
+               OR (${filters.excludeDirect ? 1 : 0} = 0 AND id IN (SELECT status_id FROM status_mentions WHERE account_id = ${viewer}))
              )
            ))
-           AND (kind <> 'LocalReblog' OR ? = '' OR account_id = ? OR (${reblogs.sql}))
-           AND (? = 0 OR ${WITHOUT_REPLIES_SQL})
-           AND (? = 0 OR kind <> 'LocalReblog')
-           AND (? = 0 OR visibility NOT IN ('direct', 'limited'))
-           AND (? = 0 OR id IN (SELECT status_id FROM media_attachments WHERE status_id IS NOT NULL))
-           AND (? = '' OR id IN (SELECT status_id FROM local_status_tags WHERE tag = ?))
-           ${where} ${source.order} LIMIT ?`;
-    const { results } = await db
-      .prepare(sql)
-      .bind(
-        ...source.binds,
-        accountId,
-        viewer,
-        // Bound rather than read off each row, so SQLite checks the block and follow once.
-        accountId,
-        viewer,
-        viewer,
-        accountId,
-        filters.excludeDirect ? 1 : 0,
-        viewer,
-        viewer,
-        viewer,
-        ...reblogs.binds,
-        filters.excludeReplies ? 1 : 0,
-        filters.excludeReblogs ? 1 : 0,
-        filters.excludeDirect ? 1 : 0,
-        filters.onlyMedia ? 1 : 0,
-        tagged,
-        tagged,
-        ...binds,
-        filters.limit,
-      )
-      .all();
+           AND (kind <> 'LocalReblog' OR ${viewer} = '' OR account_id = ${viewer} OR (${reblogs}))
+           AND (${filters.excludeReplies ? 1 : 0} = 0 OR ${WITHOUT_REPLIES_SQL})
+           AND (${filters.excludeReblogs ? 1 : 0} = 0 OR kind <> 'LocalReblog')
+           AND (${filters.excludeDirect ? 1 : 0} = 0 OR visibility NOT IN ('direct', 'limited'))
+           AND (${filters.onlyMedia ? 1 : 0} = 0 OR id IN (SELECT status_id FROM media_attachments WHERE status_id IS NOT NULL))
+           AND (${tagged} = '' OR id IN (SELECT status_id FROM local_status_tags WHERE tag = ${tagged}))
+           ${where} ${source.order} LIMIT ${filters.limit}`;
+    const { results } = await d1PrepareTyped(db, statement).all();
     return newestFirst(filters.cursor ?? {}, await hydrateStatusRows(db, results ?? []));
   });
 
@@ -293,18 +237,18 @@ export const listAccountStatusesFiltered = async (
  * `statuses`: a suspended author's status is left out, and a silenced
  * author's unless the viewer is that author or follows it (accepted). Each
  * row seeks its author's moderation, and a silenced one the follow, by key.
- * Bind order: (viewerId, viewerId), `''` when anonymous.
+ * `viewerId` is `''` when anonymous.
  */
-export const SILENCED_UNFOLLOWED_OR_SUSPENDED_SQL = `AND NOT EXISTS (
+export const silencedUnfollowedOrSuspendedSql = (viewerId: string): SQL => sql`AND NOT EXISTS (
   SELECT 1 FROM account_moderation AS m
   WHERE m.account_id = statuses.account_id
     AND (
       m.moderation = 'Suspended'
       OR (
-        m.account_id <> ?
+        m.account_id <> ${viewerId}
         AND NOT EXISTS (
           SELECT 1 FROM follows AS f
-          WHERE f.follower_account_id = ? AND f.target_account_id = m.account_id
+          WHERE f.follower_account_id = ${viewerId} AND f.target_account_id = m.account_id
             AND f.kind = 'Accepted'
         )
       )

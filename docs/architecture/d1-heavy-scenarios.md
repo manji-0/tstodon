@@ -14,7 +14,7 @@
 <!-- constrained-by ./tstodon-architecture.md#cloudflare-mapping -->
 <!-- constrained-by ./d1-writes.md -->
 
-This document catalogs **realistic heavy D1 paths** for a Mastodon-compatible Cloudflare Workers server, what the codebase already does to blunt them, and what to do next. It is deliberately scoped to **local / small-instance** operation — not Twitter-scale. Write mechanics (batching, UPSERT, TypedSQL, json_each) are defined in the companion [D1 Write Strategy](./d1-write-strategy.md); this document applies those rules under load.
+This document catalogs **realistic heavy D1 paths** for a Mastodon-compatible Cloudflare Workers server, what the codebase already does to blunt them, and what to do next. It is deliberately scoped to **local / small-instance** operation — not Twitter-scale. Write mechanics (batching, UPSERT, Drizzle statements, json_each) are defined in the companion [D1 Write Strategy](./d1-write-strategy.md); this document applies those rules under load.
 
 Every numeric load figure below is labeled **Assumption** unless it cites an in-code constant or helper.
 
@@ -134,7 +134,7 @@ flowchart LR
 **In code today** (`packages/worker/server/local-status-documents.ts`):
 
 1. Seed map with page statuses.
-2. Up to **4 passes** of `findStatusesByIds` for missing reblog targets / reply parents (`sqlInJsonEach`).
+2. Up to **4 passes** of `findStatusesByIds` for missing reblog targets / reply parents (`inJsonList`).
 3. Collect account ids, note ids, media ids.
 4. `Promise.all` of **reads**: `findAccountsByIds`, `accountCountsByIds`, `statusInteractionCountsByIds`, `findPollsByStatusIds`, `findMediaByIds`.
 5. Build documents in memory; `mastodonStatus` delegates to `mastodonStatuses([status])`.
@@ -207,7 +207,7 @@ sequenceDiagram
 
 - Burst of Create/Announce/Follow from many peers.
 - Each hydrate may do existence check + HTTP fetch + UPSERT.
-- Follow-on writes (notifications, remote favourites/announces) are separate TypedSQL statements with their own conflict keys.
+- Follow-on writes (notifications, remote favourites/announces) are separate statements with their own conflict keys.
 
 **In code mitigations:**
 
@@ -255,7 +255,7 @@ sequenceDiagram
 
 - `searchStatusIds` (`server/status-search-store.ts`): one statement over the `status_search` FTS5 table, read newest first by rowid (the status id), with the viewer's scope (`p`, `v<viewer>`) inside the match expression. See [status search](./status-search.md).
 - `listTagStatuses`: `EXISTS` on `local_status_tags`, written from `extractHashtags` when a note is published or edited.
-- Account search via TypedSQL `searchAccounts` (separate path).
+- Account search via `searchAccounts` (separate path).
 - Search route default limit **5** via `queryLimit(..., 5)`; other list endpoints use `queryLimit` default **20** / max **40** (A2).
 
 **In code mitigations:**
@@ -285,8 +285,8 @@ Covered in depth in Doc A. Heavy-scenario note: under mention fan-out or poll at
 | `runD1Batch` / `runD1BatchChunked`          | **In code**                   | mentions, status+media, outbox insert, polls, markers, lists, count preloads     |
 | UPSERT / OR IGNORE / conditional UPDATE     | **In code**                   | markers, favourites, bookmarks, inbox, outbox targets, remote_*, poll votes      |
 | Shared-inbox URI coalesce                   | **In code**                   | `listAcceptedRemoteFollowerInboxes` (`shared_inbox_uri ?? inbox_uri` → `Set`)    |
-| `sqlInJsonEach` + `jsonStringArray`         | **In code**                   | account/status/media/count membership; `d1-sql.test.ts` regression               |
-| TypedSQL fixed statements                   | **In code**                   | `prisma/sql` + `queryTyped`/`runTyped`/`d1PrepareTyped`                          |
+| `inJsonList` + `jsonStringArray`            | **In code**                   | account/status/media/count membership; `d1-sql.test.ts` regression               |
+| Drizzle statements                          | **In code**                   | `db/queries` + `queryTyped`/`runTyped`/`d1PrepareTyped`                          |
 | `mastodonStatuses` preload                  | **In code**                   | `local-status-documents.ts`                                                      |
 | Queue + Workflow fan-out                    | **In code**                   | `ExpandFollowers`, `DeliverTarget`, poll cron enqueue                            |
 | StreamHub DO                                | **In code**                   | per-account streaming, not general D1 hot-key locking                            |
@@ -556,7 +556,7 @@ Rollback for code PRs: revert store/delivery changes; D1 data from `INSERT OR IG
 - [D1 Write Strategy](./d1-write-strategy.md)
 - [`./d1-writes.md`](./d1-writes.md)
 - [`./tstodon-architecture.md`](./tstodon-architecture.md)
-- ADRs: [json_each](./adr-json-each-membership.md), [TypedSQL](./adr-typedsql-d1-execution.md), [migrations SoT](./adr-wrangler-migrations-sot.md), [variable timeline SQL](./adr-variable-timeline-sql.md)
+- ADRs: [json_each](./adr-json-each-membership.md), [Drizzle](./adr-drizzle-d1-execution.md), [migrations SoT](./adr-wrangler-migrations-sot.md)
 - Code: `local-status-documents.ts`, `delivery.ts`, `outbox-store.ts`, `status-store.ts`, `status-timeline-store.ts`, `follow-store.ts`, `poll-store.ts`, `list-store.ts`, `remote-actor-store.ts`, `remote-status-persist.ts`, `scheduled-handler.ts`, `queue-handler.ts`, `stream-hub.ts`, `http.ts`, `routes/statuses.ts`
 
 ## Key Decisions

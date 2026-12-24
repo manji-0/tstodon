@@ -8,7 +8,7 @@ import {
   insertRemoteActorPin as insertRemoteActorPinSql,
   listRemoteActorPinnedStatuses as listRemoteActorPinnedStatusesSql,
   trimRemoteActorPins as trimRemoteActorPinsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-actor-pins";
 import { RemoteStatusRowSchema, remoteStatusFromRow } from "./remote-status-store";
 import { queryTyped, runTyped, runTypedBatch } from "./typed-sql";
 

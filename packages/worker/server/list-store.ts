@@ -1,5 +1,6 @@
 import type { ApiListJSON } from "@tstodon/api";
 import { warmSchemas } from "@tstodon/core";
+import { sql } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { OutboundFollow, type LocalStatus as LocalStatusValue } from "@tstodon/domain";
@@ -8,13 +9,13 @@ import { runD1, runD1BatchChunked, type RepositoryError } from "./d1";
 import { newEntityId } from "./ids";
 import { findFollowKind } from "./follow-store";
 import { findOutboundFollow } from "./outbound-follow-store";
-import { SUPPRESSED_ACCOUNT_IDS_SQL } from "./block-mute-store";
+import { suppressedAccountIds } from "./block-mute-store";
 import { hydrateStatusRows, STATUS_PAGE_SELECT } from "./status-store";
 import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import { RemoteAccountId } from "./remote-account-id";
 import {
-  FEED_LANGUAGES_SQL,
   FEED_SUSPENDED_AUTHORS_SQL,
+  feedLanguagesSql,
   feedLocalMentionsSql,
   feedLocalReblogsSql,
   feedLocalRepliesSql,
@@ -22,20 +23,24 @@ import {
 } from "./followed-feed";
 import { type IdCursor, type MaxIdCursor, idCursorFragment, readPageInWindows } from "./id-cursor";
 import {
-  createList as createListSql,
-  deleteList as deleteListSql,
   deleteListMember as deleteListMemberSql,
-  deleteListRemoteMember as deleteListRemoteMemberSql,
-  findListForAccount as findListForAccountSql,
   insertListMember as insertListMemberSql,
+  listListMembers as listListMembersSql,
+} from "./db/queries/account-list-members";
+import {
+  deleteListRemoteMember as deleteListRemoteMemberSql,
   insertListRemoteMember as insertListRemoteMemberSql,
   insertListRemoteMemberOfFollow as insertListRemoteMemberOfFollowSql,
-  listListMembers as listListMembersSql,
+} from "./db/queries/account-list-remote-members";
+import {
+  createList as createListSql,
+  deleteList as deleteListSql,
+  findListForAccount as findListForAccountSql,
   listListsContainingAccount as listListsContainingAccountSql,
   listListsContainingRemoteActor as listListsContainingRemoteActorSql,
   listListsForAccount as listListsForAccountSql,
   updateList as updateListSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/account-lists";
 
 const IdRow = z.object({ id: z.string() });
 
@@ -365,57 +370,38 @@ const listTimelineRows = async (
   }>,
   now: string,
 ): Promise<unknown[]> => {
-  // The reply policy's SQL depends on the list, so this stays on D1 prepare.
   const replies = feedLocalRepliesSql(input.feed, input.ownerAccountId);
   const reblogs = feedLocalReblogsSql(input.ownerAccountId, now);
   const mentions = feedLocalMentionsSql(input.ownerAccountId, now);
-  const { where, order, binds: cursorBinds } = idCursorFragment(input.cursor);
-  const binds = [
-    input.ownerAccountId,
-    input.ownerAccountId,
-    input.ownerAccountId,
-    input.ownerAccountId,
-    input.ownerAccountId,
-    now,
-    ...reblogs.binds,
-    ...mentions.binds,
-    input.ownerAccountId,
-    ...replies.binds,
-    ...cursorBinds,
-    input.limit,
-    input.feed.listId,
-    input.limit,
-  ];
+  const { where, order } = idCursorFragment(input.cursor);
   // Each member's statuses are searched on their own, newest first, and stop
   // at `limit`: the page is the first `limit` of those, so a page reads at
   // most `limit` statuses per member instead of every status they wrote.
-  const { results } = await db
-    .prepare(
-      `SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
+  const { results } = await d1PrepareTyped(
+    db,
+    sql`SELECT ${STATUS_PAGE_SELECT} FROM statuses WHERE id IN (
            SELECT page.id FROM account_list_members member
            JOIN statuses page ON page.id IN (
              SELECT id FROM statuses
              WHERE account_id = member.member_account_id
                AND visibility NOT IN ('direct', 'limited')
                -- Mastodon feeds a list only from members the owner follows (accepted) and the owner.
-               AND (account_id = ? OR account_id IN (
-                 SELECT target_account_id FROM follows WHERE follower_account_id = ? AND kind = 'Accepted'
+               AND (account_id = ${input.ownerAccountId} OR account_id IN (
+                 SELECT target_account_id FROM follows WHERE follower_account_id = ${input.ownerAccountId} AND kind = 'Accepted'
                ))
-               AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
+               AND account_id NOT IN ${suppressedAccountIds(input.ownerAccountId, now)}
                ${FEED_SUSPENDED_AUTHORS_SQL}
-               ${reblogs.sql}
-               ${mentions.sql}
-               ${FEED_LANGUAGES_SQL}
-               ${replies.sql}
+               ${reblogs}
+               ${mentions}
+               ${feedLanguagesSql(input.ownerAccountId)}
+               ${replies}
                ${where} ${order}
-             LIMIT ?
+             LIMIT ${input.limit}
            )
-           WHERE member.list_id = ?
+           WHERE member.list_id = ${input.feed.listId}
          )
-         ${order} LIMIT ?`,
-    )
-    .bind(...binds)
-    .all();
+         ${order} LIMIT ${input.limit}`,
+  ).all();
   return results ?? [];
 };
 

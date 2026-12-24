@@ -1,5 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { sampleUploadFor } from "../test/image-fixtures";
 import { z } from "zod";
 import { schemaResult } from "@tstodon/core";
@@ -84,7 +85,7 @@ const failingMediaLookup = (db: D1Database): D1Database =>
     get(target, prop) {
       if (prop === "prepare") {
         return (sql: string) => {
-          if (/FROM media_attachments WHERE id /.test(sql)) {
+          if (/FROM media_attachments WHERE \(?id /.test(plainSql(sql))) {
             throw new Error("D1_ERROR: Network connection lost.");
           }
           return target.prepare(sql);

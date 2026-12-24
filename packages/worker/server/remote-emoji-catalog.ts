@@ -1,8 +1,12 @@
+import { eq } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { ApiCustomEmojiJSON } from "@tstodon/api";
 import { z } from "zod";
 import { parseRows, runD1 } from "./d1";
 import { MAX_SHORTCODE_LENGTH, scannedShortcodes } from "./emoji";
-import { findRemoteCustomEmojis } from "./generated/prisma/sql";
+import { findRemoteCustomEmojis } from "./db/queries/remote-custom-emojis";
 import { httpUrl } from "./sanitize-html";
 import { queryTyped } from "./typed-sql";
 
@@ -115,10 +119,13 @@ export const loadAuthorEmojis = async (
     parseRows(
       DomainRow,
       (
-        await db
-          .prepare("SELECT domain FROM remote_actors WHERE actor_uri = ?")
-          .bind(actorUri)
-          .all()
+        await d1PrepareTyped(
+          db,
+          qb
+            .select({ domain: t.remoteActors.domain })
+            .from(t.remoteActors)
+            .where(eq(t.remoteActors.actorUri, actorUri)),
+        ).all()
       ).results,
     ),
   );

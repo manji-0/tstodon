@@ -1,3 +1,7 @@
+import { and, asc, desc, eq, gt, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { inJsonList, literal, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import {
   ImportMode,
   type ImportModeValue,
@@ -13,14 +17,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
 import type { ParsedLine } from "./csv-import-file";
-import {
-  chunkArray,
-  jsonStringArray,
-  parseRows,
-  type RepositoryError,
-  runD1,
-  sqlInJsonEach,
-} from "./d1";
+import { chunkArray, jsonStringArray, parseRows, type RepositoryError, runD1 } from "./d1";
 import { newEntityId } from "./ids";
 import { parseJsonText } from "./json-column";
 
@@ -99,61 +96,60 @@ export const createCsvImport = async (
     const state: ImportState = input.lines.some((line) => line.kind === "Ready")
       ? "Queued"
       : "Finished";
-    await db
-      .prepare(
-        `UPDATE csv_imports SET state = 'Failed', finished_at = ?
-         WHERE account_id = ? AND state = 'Queued' AND created_at < ?`,
-      )
-      .bind(now, input.accountId, new Date(Date.now() - IMPORT_STALE_AFTER_MS).toISOString())
-      .run();
-    const inserted = await db
-      .prepare(
-        `INSERT INTO csv_imports (id, account_id, type, mode, state, created_at, finished_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+    await d1PrepareTyped(
+      db,
+      qb
+        .update(t.csvImports)
+        .set({ state: "Failed", finishedAt: now })
+        .where(
+          and(
+            eq(t.csvImports.accountId, input.accountId),
+            eq(t.csvImports.state, literal("Queued")),
+            lt(t.csvImports.createdAt, new Date(Date.now() - IMPORT_STALE_AFTER_MS).toISOString()),
+          ),
+        ),
+    ).run();
+    const inserted = await d1PrepareTyped(
+      db,
+      sql`INSERT INTO ${t.csvImports} (id, account_id, type, mode, state, created_at, finished_at)
+         SELECT ${id}, ${input.accountId}, ${input.type.kind}, ${input.mode.kind}, ${state}, ${now}, ${state === "Finished" ? now : null}
          WHERE NOT EXISTS (
-           SELECT 1 FROM csv_imports WHERE account_id = ?2 AND state = 'Queued'
+           SELECT 1 FROM ${t.csvImports} WHERE account_id = ${input.accountId} AND state = 'Queued'
          )`,
-      )
-      .bind(
-        id,
-        input.accountId,
-        input.type.kind,
-        input.mode.kind,
-        state,
-        now,
-        state === "Finished" ? now : null,
-      )
-      .run();
+    ).run();
     if (inserted.meta.changes === 0) {
       return undefined;
     }
     try {
       for (const chunk of chunkArray(input.lines, STORE_CHUNK)) {
         await db.batch(
-          chunk.map((line) =>
-            db
-              .prepare(
-                `INSERT INTO csv_import_rows (import_id, position, input, row_json, key, outcome, reason)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-              )
-              .bind(id, ...storedRow(line)),
-          ),
+          chunk.map((line) => {
+            const values = [id, ...storedRow(line)].map((value) => sql`${value}`);
+            return d1PrepareTyped(
+              db,
+              sql`INSERT INTO csv_import_rows (import_id, position, input, row_json, key, outcome, reason)
+                 VALUES (${sql.join(values, sql`, `)})`,
+            );
+          }),
         );
       }
     } catch (error) {
       // A half-stored import must not stay `Queued`: nothing would run it and it would block the next upload.
-      await db.prepare("DELETE FROM csv_imports WHERE id = ?").bind(id).run();
+      await d1PrepareTyped(db, qb.delete(t.csvImports).where(eq(t.csvImports.id, id))).run();
       throw error;
     }
-    await db
-      .prepare(
-        `DELETE FROM csv_imports
-         WHERE account_id = ?1 AND state = 'Finished' AND id NOT IN (
-           SELECT id FROM csv_imports WHERE account_id = ?1 ORDER BY id DESC LIMIT ?2
+    await d1PrepareTyped(
+      db,
+      qb.delete(t.csvImports).where(
+        and(
+          eq(t.csvImports.accountId, input.accountId),
+          eq(t.csvImports.state, literal("Finished")),
+          sql`${t.csvImports.id} NOT IN (
+           SELECT id FROM csv_imports WHERE account_id = ${input.accountId} ORDER BY id DESC LIMIT ${IMPORTS_KEPT}
          )`,
-      )
-      .bind(input.accountId, IMPORTS_KEPT)
-      .run();
+        ),
+      ),
+    ).run();
     return { id, state };
   });
 
@@ -170,13 +166,18 @@ const withCounts = async (
   if (rows.length === 0) {
     return [];
   }
-  const counted = await db
-    .prepare(
-      `SELECT import_id, outcome, COUNT(*) AS count FROM csv_import_rows
-       WHERE import_id ${sqlInJsonEach()} GROUP BY import_id, outcome`,
-    )
-    .bind(jsonStringArray(rows.map((row) => row.id)))
-    .all();
+  const counted = await d1PrepareTyped(
+    db,
+    qb
+      .select({
+        import_id: t.csvImportRows.importId,
+        outcome: t.csvImportRows.outcome,
+        count: sql`COUNT(*)`.as("count"),
+      })
+      .from(t.csvImportRows)
+      .where(inJsonList(t.csvImportRows.importId, jsonStringArray(rows.map((row) => row.id))))
+      .groupBy(t.csvImportRows.importId, t.csvImportRows.outcome),
+  ).all();
   const counts = parseRows(OutcomeCountSchema.extend({ import_id: z.string() }), counted.results);
   return rows.flatMap((row) => {
     const type = ImportType.parse({ kind: row.type });
@@ -202,13 +203,21 @@ export const listCsvImports = async (
   accountId: string,
 ): Promise<Result<ReadonlyArray<CsvImport>, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT id, type, mode, state, created_at FROM csv_imports
-         WHERE account_id = ? ORDER BY id DESC LIMIT ?`,
-      )
-      .bind(accountId, IMPORTS_KEPT)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          id: t.csvImports.id,
+          type: t.csvImports.type,
+          mode: t.csvImports.mode,
+          state: t.csvImports.state,
+          created_at: t.csvImports.createdAt,
+        })
+        .from(t.csvImports)
+        .where(eq(t.csvImports.accountId, accountId))
+        .orderBy(desc(t.csvImports.id))
+        .limit(IMPORTS_KEPT),
+    ).all();
     return withCounts(db, parseRows(ImportRowSchema, rows.results));
   });
 
@@ -219,13 +228,19 @@ export const findCsvImport = async (
   importId: string,
 ): Promise<Result<CsvImport | undefined, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT id, type, mode, state, created_at FROM csv_imports
-         WHERE id = ? AND account_id = ?`,
-      )
-      .bind(importId, accountId)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          id: t.csvImports.id,
+          type: t.csvImports.type,
+          mode: t.csvImports.mode,
+          state: t.csvImports.state,
+          created_at: t.csvImports.createdAt,
+        })
+        .from(t.csvImports)
+        .where(and(eq(t.csvImports.id, importId), eq(t.csvImports.accountId, accountId))),
+    ).all();
     return (await withCounts(db, parseRows(ImportRowSchema, rows.results)))[0];
   });
 
@@ -240,10 +255,17 @@ export const findCsvImportOwner = async (
   >
 > =>
   runD1(async () => {
-    const rows = await db
-      .prepare("SELECT account_id, type, mode FROM csv_imports WHERE id = ? AND state = 'Queued'")
-      .bind(importId)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          account_id: t.csvImports.accountId,
+          type: t.csvImports.type,
+          mode: t.csvImports.mode,
+        })
+        .from(t.csvImports)
+        .where(and(eq(t.csvImports.id, importId), eq(t.csvImports.state, literal("Queued")))),
+    ).all();
     const row = parseRows(
       z.object({ account_id: z.string(), type: z.string(), mode: z.string() }),
       rows.results,
@@ -265,14 +287,21 @@ export const listPendingRows = async (
   limit: number,
 ): Promise<Result<ReadonlyArray<PendingRow>, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT position, row_json FROM csv_import_rows
-         WHERE import_id = ? AND position > ? AND outcome = 'Pending'
-         ORDER BY position LIMIT ?`,
-      )
-      .bind(importId, afterPosition, limit)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .select({ position: t.csvImportRows.position, row_json: t.csvImportRows.rowJson })
+        .from(t.csvImportRows)
+        .where(
+          and(
+            eq(t.csvImportRows.importId, importId),
+            gt(t.csvImportRows.position, afterPosition),
+            eq(t.csvImportRows.outcome, literal("Pending")),
+          ),
+        )
+        .orderBy(asc(t.csvImportRows.position))
+        .limit(limit),
+    ).all();
     return parseRows(
       z.object({ position: z.number(), row_json: z.string() }),
       rows.results,
@@ -291,13 +320,24 @@ export const listFailedRows = async (
   limit: number,
 ): Promise<Result<ReadonlyArray<FailedRow>, RepositoryError>> =>
   runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT position, input, reason FROM csv_import_rows
-         WHERE import_id = ? AND outcome = 'Failed' ORDER BY position LIMIT ?`,
-      )
-      .bind(importId, limit)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          position: t.csvImportRows.position,
+          input: t.csvImportRows.input,
+          reason: t.csvImportRows.reason,
+        })
+        .from(t.csvImportRows)
+        .where(
+          and(
+            eq(t.csvImportRows.importId, importId),
+            eq(t.csvImportRows.outcome, literal("Failed")),
+          ),
+        )
+        .orderBy(asc(t.csvImportRows.position))
+        .limit(limit),
+    ).all();
     return parseRows(
       z.object({ position: z.number(), input: z.string(), reason: z.string() }),
       rows.results,
@@ -321,19 +361,17 @@ export const recordRowOutcome = async (
   resolved: string | undefined,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `UPDATE csv_import_rows SET outcome = ?, reason = ?, resolved = ?
-         WHERE import_id = ? AND position = ?`,
-      )
-      .bind(
-        outcome.kind,
-        outcome.kind === "Failed" ? outcome.failure.kind : null,
-        resolved ?? null,
-        importId,
-        position,
-      )
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .update(t.csvImportRows)
+        .set({
+          outcome: outcome.kind,
+          reason: outcome.kind === "Failed" ? outcome.failure.kind : null,
+          resolved: resolved ?? null,
+        })
+        .where(and(eq(t.csvImportRows.importId, importId), eq(t.csvImportRows.position, position))),
+    ).run();
   });
 
 /** Drop an import and its rows (its job could not be queued). */
@@ -342,7 +380,7 @@ export const deleteCsvImport = async (
   importId: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db.prepare("DELETE FROM csv_imports WHERE id = ?").bind(importId).run();
+    await d1PrepareTyped(db, qb.delete(t.csvImports).where(eq(t.csvImports.id, importId))).run();
   });
 
 export const finishCsvImport = async (
@@ -350,10 +388,13 @@ export const finishCsvImport = async (
   importId: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare("UPDATE csv_imports SET state = 'Finished', finished_at = ? WHERE id = ?")
-      .bind(nowIso(), importId)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .update(t.csvImports)
+        .set({ state: "Finished", finishedAt: nowIso() })
+        .where(eq(t.csvImports.id, importId)),
+    ).run();
   });
 
 /** Mark an import whose job the queue gave up on; one already finished stays so. */
@@ -362,12 +403,13 @@ export const failCsvImport = async (
   importId: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        "UPDATE csv_imports SET state = 'Failed', finished_at = ? WHERE id = ? AND state = 'Queued'",
-      )
-      .bind(nowIso(), importId)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .update(t.csvImports)
+        .set({ state: "Failed", finishedAt: nowIso() })
+        .where(and(eq(t.csvImports.id, importId), eq(t.csvImports.state, literal("Queued")))),
+    ).run();
   });
 
 /** What a file row says about the entries it may name. */
@@ -387,19 +429,27 @@ export const rowsNaming = async (
     return ok([]);
   }
   return runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT DISTINCT key, resolved FROM csv_import_rows
-         WHERE import_id = ? AND (
-           (resolved IS NULL AND key ${sqlInJsonEach()}) OR resolved ${sqlInJsonEach()}
-         )`,
-      )
-      .bind(
-        importId,
-        jsonStringArray(entries.map((entry) => entry.key)),
-        jsonStringArray(entries.map((entry) => entry.resolved)),
-      )
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .selectDistinct({ key: t.csvImportRows.key, resolved: t.csvImportRows.resolved })
+        .from(t.csvImportRows)
+        .where(
+          and(
+            eq(t.csvImportRows.importId, importId),
+            or(
+              and(
+                isNull(t.csvImportRows.resolved),
+                inJsonList(t.csvImportRows.key, jsonStringArray(entries.map((entry) => entry.key))),
+              ),
+              inJsonList(
+                t.csvImportRows.resolved,
+                jsonStringArray(entries.map((entry) => entry.resolved)),
+              ),
+            ),
+          ),
+        ),
+    ).all();
     return parseRows(z.object({ key: z.string(), resolved: z.string().nullable() }), rows.results);
   });
 };
@@ -410,13 +460,15 @@ export const listTitlesInFile = async (
   importId: string,
 ): Promise<Result<ReadonlySet<string>, RepositoryError>> => {
   const found = await runD1(async () => {
-    const rows = await db
-      .prepare(
-        `SELECT DISTINCT json_extract(row_json, '$.listTitle') AS title FROM csv_import_rows
-         WHERE import_id = ? AND row_json IS NOT NULL`,
-      )
-      .bind(importId)
-      .all();
+    const rows = await d1PrepareTyped(
+      db,
+      qb
+        .selectDistinct({
+          title: sql`json_extract(${t.csvImportRows.rowJson}, '$.listTitle')`.as("title"),
+        })
+        .from(t.csvImportRows)
+        .where(and(eq(t.csvImportRows.importId, importId), isNotNull(t.csvImportRows.rowJson))),
+    ).all();
     return parseRows(z.object({ title: z.string() }), rows.results).map((row) => row.title);
   });
   return found.isErr() ? err(found.error) : ok(new Set(found.value));

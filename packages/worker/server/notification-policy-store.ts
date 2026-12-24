@@ -1,3 +1,6 @@
+import { and, eq, sql } from "drizzle-orm";
+import { inJsonList, literal, qb } from "./db/builder";
+import * as t from "./db/schema";
 import { schemaResult } from "@tstodon/core";
 import { type Hostname, NotificationPolicy, NotificationPolicyAction } from "@tstodon/domain";
 import { nowIso } from "./clock";
@@ -6,18 +9,24 @@ import { z } from "zod";
 import { jsonStringArray, parseRows, runD1, runD1Batch, type RepositoryError } from "./d1";
 import { idCursorFragment, newestFirst, type IdCursor } from "./id-cursor";
 import { newEntityId } from "./ids";
+import { dismissNotificationRequestsJson as dismissNotificationRequestsJsonSql } from "./db/queries/notification-dismissals";
 import {
-  countNotificationRequests as countNotificationRequestsSql,
-  deleteEmptyNotificationRequestGroupsJson as deleteEmptyNotificationRequestGroupsJsonSql,
-  deleteNotificationRequestsJson as deleteNotificationRequestsJsonSql,
-  dismissNotificationRequestsJson as dismissNotificationRequestsJsonSql,
   findNotificationPolicy as findNotificationPolicySql,
+  upsertNotificationPolicy as upsertNotificationPolicySql,
+} from "./db/queries/notification-policies";
+import {
   hasNotificationAcceptance as hasNotificationAcceptanceSql,
   insertNotificationAcceptancesJson as insertNotificationAcceptancesJsonSql,
-  insertNotificationRequest as insertNotificationRequestSql,
+} from "./db/queries/notification-request-acceptances";
+import {
+  deleteEmptyNotificationRequestGroupsJson as deleteEmptyNotificationRequestGroupsJsonSql,
   listNotificationRequestSendersJson as listNotificationRequestSendersJsonSql,
-  upsertNotificationPolicy as upsertNotificationPolicySql,
-} from "./generated/prisma/sql";
+} from "./db/queries/notification-request-groups";
+import {
+  countNotificationRequests as countNotificationRequestsSql,
+  deleteNotificationRequestsJson as deleteNotificationRequestsJsonSql,
+  insertNotificationRequest as insertNotificationRequestSql,
+} from "./db/queries/notification-requests";
 import { RemoteAccountId } from "./remote-account-id";
 import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 
@@ -120,7 +129,7 @@ const requestFromRow = (raw: unknown): NotificationRequest | undefined => {
     : undefined;
 };
 
-const REQUEST_SELECT = `SELECT g.id AS id, g.from_account_id, COUNT(n.notification_id) AS notifications_count,
+const REQUEST_SELECT = sql`SELECT g.id AS id, g.from_account_id, COUNT(n.notification_id) AS notifications_count,
        MAX(n.status_id) AS status_id, MIN(n.created_at) AS created_at, MAX(n.created_at) AS updated_at
   FROM notification_request_groups g
   JOIN notification_requests n
@@ -135,15 +144,13 @@ export const listNotificationRequests = async (
   cursor: IdCursor = {},
 ): Promise<Result<NotificationRequest[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `${REQUEST_SELECT}
-         WHERE g.account_id = ? ${where}
-         GROUP BY g.id ${order} LIMIT ?`,
-      )
-      .bind(accountId, ...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`${REQUEST_SELECT}
+         WHERE g.account_id = ${accountId} ${where}
+         GROUP BY g.id ${order} LIMIT ${limit}`,
+    ).all();
     const page = (results ?? []).flatMap((raw) => {
       const request = requestFromRow(raw);
       return request ? [request] : [];
@@ -158,10 +165,10 @@ export const findNotificationRequest = async (
   id: string,
 ): Promise<Result<NotificationRequest | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(`${REQUEST_SELECT} WHERE g.account_id = ? AND g.id = ? GROUP BY g.id`)
-      .bind(accountId, id)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`${REQUEST_SELECT} WHERE g.account_id = ${accountId} AND g.id = ${id} GROUP BY g.id`,
+    ).all();
     return requestFromRow(results?.[0]);
   });
 
@@ -193,16 +200,14 @@ const withholdDirectStatus = (
   statusId: string,
   held: boolean,
 ): Promise<D1Result> =>
-  db
-    .prepare(
-      `INSERT INTO withheld_conversation_statuses (account_id, from_account_id, status_id, held)
-       SELECT ?, ?, ?, ?
-       WHERE EXISTS (SELECT 1 FROM statuses WHERE id = ? AND visibility = 'direct')
-          OR EXISTS (SELECT 1 FROM remote_statuses WHERE id = ? AND visibility = 'direct')
+  d1PrepareTyped(
+    db,
+    sql`INSERT INTO ${t.withheldConversationStatuses} (account_id, from_account_id, status_id, held)
+       SELECT ${accountId}, ${fromAccountId}, ${statusId}, ${held ? 1 : 0}
+       WHERE EXISTS (SELECT 1 FROM ${t.statuses} WHERE id = ${statusId} AND visibility = 'direct')
+          OR EXISTS (SELECT 1 FROM ${t.remoteStatuses} WHERE id = ${statusId} AND visibility = 'direct')
        ON CONFLICT(account_id, status_id) DO NOTHING`,
-    )
-    .bind(accountId, fromAccountId, statusId, held ? 1 : 0, statusId, statusId)
-    .run();
+  ).run();
 
 /**
  * Keep the direct status of a mention the recipient's policy dropped out of
@@ -236,14 +241,23 @@ export const holdNotification = async (
     const createdAt = nowIso();
     // The group is created with the first held notification and keeps its id
     // from then on, so a client can hold on to the request id.
-    await db
-      .prepare(
-        `INSERT INTO notification_request_groups (id, account_id, from_account_id, created_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(account_id, from_account_id) DO NOTHING`,
-      )
-      .bind(newEntityId(), accountId, fromAccountId, createdAt)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .insert(t.notificationRequestGroups)
+        .values({
+          id: newEntityId(),
+          accountId: accountId,
+          fromAccountId: fromAccountId,
+          createdAt: createdAt,
+        })
+        .onConflictDoNothing({
+          target: [
+            t.notificationRequestGroups.accountId,
+            t.notificationRequestGroups.fromAccountId,
+          ],
+        }),
+    ).run();
     await runTyped(
       db,
       insertNotificationRequestSql(
@@ -320,14 +334,19 @@ export const acceptNotificationRequests = async (
   (
     await closeNotificationRequests(db, accountId, fromAccountIds, (senders) => [
       d1PrepareTyped(db, insertNotificationAcceptancesJsonSql(accountId, senders, nowIso())),
-      db
-        .prepare(
-          `DELETE FROM withheld_conversation_statuses
-           WHERE account_id = ? AND from_account_id IN (SELECT value FROM json_each(?))
-             AND held = 1
-           RETURNING status_id`,
-        )
-        .bind(accountId, senders),
+      d1PrepareTyped(
+        db,
+        qb
+          .delete(t.withheldConversationStatuses)
+          .where(
+            and(
+              eq(t.withheldConversationStatuses.accountId, accountId),
+              inJsonList(t.withheldConversationStatuses.fromAccountId, senders),
+              eq(t.withheldConversationStatuses.held, literal(1)),
+            ),
+          )
+          .returning({ status_id: t.withheldConversationStatuses.statusId }),
+      ),
     ])
   ).map((results) => parseRows(StatusIdRow, results[1]?.results).map((row) => row.status_id));
 
@@ -346,12 +365,18 @@ export const dismissNotificationRequests = async (
   (
     await closeNotificationRequests(db, accountId, fromAccountIds, (senders) => [
       d1PrepareTyped(db, dismissNotificationRequestsJsonSql(accountId, senders, nowIso())),
-      db
-        .prepare(
-          `UPDATE withheld_conversation_statuses SET held = 0
-           WHERE account_id = ? AND from_account_id IN (SELECT value FROM json_each(?))`,
-        )
-        .bind(accountId, senders),
+      d1PrepareTyped(
+        db,
+        qb
+          .update(t.withheldConversationStatuses)
+          .set({ held: 0 })
+          .where(
+            and(
+              eq(t.withheldConversationStatuses.accountId, accountId),
+              inJsonList(t.withheldConversationStatuses.fromAccountId, senders),
+            ),
+          ),
+      ),
     ])
   ).map(() => undefined);
 
@@ -382,10 +407,13 @@ export const forgetDomainNotificationAcceptances = async (
   domain: Hostname,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare("SELECT from_account_id FROM notification_request_acceptances WHERE account_id = ?")
-      .bind(accountId)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ from_account_id: t.notificationRequestAcceptances.fromAccountId })
+        .from(t.notificationRequestAcceptances)
+        .where(eq(t.notificationRequestAcceptances.accountId, accountId)),
+    ).all();
     const senders = (results ?? []).flatMap((raw) => {
       const row = schemaResult(FromAccountIdRow)(raw);
       if (row.isErr()) {
@@ -397,15 +425,13 @@ export const forgetDomainNotificationAcceptances = async (
     if (senders.length === 0) {
       return;
     }
-    await db
-      .prepare(
-        `DELETE FROM notification_request_acceptances
-         WHERE account_id = ? AND from_account_id IN (
-           SELECT json_extract(s.value, '$[0]') FROM json_each(?) s
-           JOIN remote_actors r ON r.actor_uri = json_extract(s.value, '$[1]')
-           WHERE ? IN (r.host, r.uri_host)
+    await d1PrepareTyped(
+      db,
+      sql`DELETE FROM ${t.notificationRequestAcceptances}
+         WHERE account_id = ${accountId} AND from_account_id IN (
+           SELECT json_extract(s.value, '$[0]') FROM json_each(${JSON.stringify(senders)}) s
+           JOIN ${t.remoteActors} r ON r.actor_uri = json_extract(s.value, '$[1]')
+           WHERE ${domain} IN (r.host, r.uri_host)
          )`,
-      )
-      .bind(accountId, JSON.stringify(senders), domain)
-      .run();
+    ).run();
   });

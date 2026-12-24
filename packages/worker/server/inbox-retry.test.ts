@@ -1,5 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { z } from "zod";
 import { ApiStatus, ApiStatusEdit } from "@tstodon/api";
 import { expectContract } from "../test/api-contract";
@@ -190,7 +191,7 @@ const beforeQuoteInsert = (between: () => Promise<unknown>): Env => {
       if (key === "prepare") {
         return (sql: string) => {
           const statement = target.prepare(sql);
-          return sql.trimStart().startsWith("INSERT INTO status_quotes")
+          return plainSql(sql).trimStart().startsWith("INSERT INTO status_quotes")
             ? held(statement)
             : statement;
         };

@@ -8,14 +8,14 @@ import type { Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
 import { jsonStringArray, runD1, type RepositoryError } from "./d1";
+import { upsertAccountFlags as upsertAccountFlagsSql } from "./db/queries/account-flags";
 import {
   deleteAccountModeration as deleteAccountModerationSql,
   findAccountModeration as findAccountModerationSql,
   listAccountModerations as listAccountModerationsSql,
-  listLocalAccountModerations as listLocalAccountModerationsSql,
-  upsertAccountFlags as upsertAccountFlagsSql,
   upsertAccountModeration as upsertAccountModerationSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/account-moderation";
+import { listLocalAccountModerations as listLocalAccountModerationsSql } from "./db/queries/accounts";
 import { queryTyped, runTypedBatch } from "./typed-sql";
 
 /**

@@ -1,65 +1,54 @@
+import { compileStatement, type Statement } from "./db/builder";
 import { parseRows, runD1Batch, runD1BatchChunked, type RepositoryError } from "./d1";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 
-export type TypedSqlLike = { readonly sql: string; readonly values: ReadonlyArray<unknown> };
-
-/**
- * Convert Prisma TypedSQL ($1-style) into a D1 prepared statement (?-style).
- *
- * Prisma parameters are positional names ($1, $2, ...) and may be referenced
- * more than once. D1 placeholders are positional and each `?` needs its own
- * bound value, so expand one value per occurrence in the order they appear.
- */
-export const d1PrepareTyped = (db: D1Database, typed: TypedSqlLike): D1PreparedStatement => {
-  const values: unknown[] = [];
-  const sql = typed.sql.replace(/\$(\d+)/g, (_match, index: string) => {
-    values.push(typed.values[Number(index) - 1]);
-    return "?";
-  });
-  return db.prepare(sql).bind(...values);
+/** The D1 statement for a Drizzle one, with its values bound. */
+export const d1PrepareTyped = (db: D1Database, statement: Statement): D1PreparedStatement => {
+  const { sql, params } = compileStatement(statement);
+  return db.prepare(sql).bind(...params);
 };
 
 /** A row whose columns the caller does not read: it only counts or awaits the rows. */
 export const CountedRow = z.object({});
 
 /**
- * Run a TypedSQL SELECT / RETURNING query through D1 and parse its rows with
- * `schema`. Prisma's generated row types do not describe what D1 returns
- * (`COUNT(*)` is typed `bigint`; D1 yields a number), so rows are parsed here,
- * once. A row that does not match is left out, as {@link parseRows} does.
+ * Run a SELECT / RETURNING statement on D1 and parse its rows with `schema`.
+ * Drizzle's row types are not checked against what D1 returns, so rows are
+ * parsed here, once. A row that does not match is left out, as
+ * {@link parseRows} does.
  */
 export const queryTyped = async <Row>(
   db: D1Database,
-  typed: TypedSqlLike,
+  statement: Statement,
   schema: z.ZodType<Row>,
 ): Promise<Row[]> => {
-  const { results } = await d1PrepareTyped(db, typed).all();
+  const { results } = await d1PrepareTyped(db, statement).all();
   return parseRows(schema, results);
 };
 
-/** Run a TypedSQL write through D1 (no result rows required). */
-export const runTyped = async (db: D1Database, typed: TypedSqlLike): Promise<D1Result> =>
-  d1PrepareTyped(db, typed).run();
+/** Run a write through D1 (no result rows required). */
+export const runTyped = async (db: D1Database, statement: Statement): Promise<D1Result> =>
+  d1PrepareTyped(db, statement).run();
 
-/** Run many TypedSQL statements in one D1 batch (transactional round-trip). */
+/** Run many statements in one D1 batch (transactional round-trip). */
 export const runTypedBatch = (
   db: D1Database,
-  statements: ReadonlyArray<TypedSqlLike>,
+  statements: ReadonlyArray<Statement>,
 ): Promise<Result<D1Result[], RepositoryError>> =>
   runD1Batch(
     db,
-    statements.map((typed) => d1PrepareTyped(db, typed)),
+    statements.map((statement) => d1PrepareTyped(db, statement)),
   );
 
 /** Chunked variant of {@link runTypedBatch} for large homogeneous write sets. */
 export const runTypedBatchChunked = (
   db: D1Database,
-  statements: ReadonlyArray<TypedSqlLike>,
+  statements: ReadonlyArray<Statement>,
   chunkSize?: number,
 ): Promise<Result<D1Result[], RepositoryError>> =>
   runD1BatchChunked(
     db,
-    statements.map((typed) => d1PrepareTyped(db, typed)),
+    statements.map((statement) => d1PrepareTyped(db, statement)),
     chunkSize,
   );

@@ -1,5 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { z } from "zod";
 import { ApiConversation, ApiNotification, ApiStatus } from "@tstodon/api";
 import type { LocalAccount } from "@tstodon/domain";
@@ -226,7 +227,11 @@ describe("a queued FinishRemoteNoteRecipient job", () => {
     const proto = Object.getPrototypeOf(env.DB);
     const prepare = proto.prepare;
     vi.spyOn(proto, "prepare").mockImplementation(function (this: D1Database, sql: unknown) {
-      if (typeof sql === "string" && sql.includes("silent = 0") && sql.includes("ORDER BY rowid")) {
+      if (
+        typeof sql === "string" &&
+        plainSql(sql).includes("silent = 0") &&
+        plainSql(sql).includes("ORDER BY rowid")
+      ) {
         throw new Error("mentions unreadable");
       }
       return Reflect.apply(prepare, this, [sql]);

@@ -1,3 +1,6 @@
+import { sql } from "drizzle-orm";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import {
   type AccountStanding,
   type InstanceIdentity,
@@ -62,27 +65,25 @@ const followFacts = async (
   runD1(async () => {
     const statement =
       sender.kind === "Local"
-        ? db
-            .prepare(
-              `SELECT
-                 EXISTS (SELECT 1 FROM follows
-                   WHERE follower_account_id = ?1 AND target_account_id = ?2 AND kind = 'Accepted') AS followed,
-                 (SELECT created_at FROM follows
-                   WHERE follower_account_id = ?2 AND target_account_id = ?1 AND kind = 'Accepted') AS follows_since,
+        ? d1PrepareTyped(
+            db,
+            sql`SELECT
+                 EXISTS (SELECT 1 FROM ${t.follows}
+                   WHERE follower_account_id = ${recipientId} AND target_account_id = ${sender.accountId} AND kind = 'Accepted') AS followed,
+                 (SELECT created_at FROM ${t.follows}
+                   WHERE follower_account_id = ${sender.accountId} AND target_account_id = ${recipientId} AND kind = 'Accepted') AS follows_since,
                  NULL AS created_at`,
-            )
-            .bind(recipientId, sender.accountId)
-        : db
-            .prepare(
-              `SELECT
-                 EXISTS (SELECT 1 FROM outbound_follows
-                   WHERE account_id = ?1 AND actor_uri = ?2 AND state = 'Accepted') AS followed,
-                 (SELECT created_at FROM remote_follows
-                   WHERE target_account_id = ?1 AND remote_actor_uri = ?2
+          )
+        : d1PrepareTyped(
+            db,
+            sql`SELECT
+                 EXISTS (SELECT 1 FROM ${t.outboundFollows}
+                   WHERE account_id = ${recipientId} AND actor_uri = ${sender.actorUri} AND state = 'Accepted') AS followed,
+                 (SELECT created_at FROM ${t.remoteFollows}
+                   WHERE target_account_id = ${recipientId} AND remote_actor_uri = ${sender.actorUri}
                      AND remote_request_kind = 'Fulfilled') AS follows_since,
-                 (SELECT created_at FROM remote_actors WHERE actor_uri = ?2) AS created_at`,
-            )
-            .bind(recipientId, sender.actorUri);
+                 (SELECT created_at FROM ${t.remoteActors} WHERE actor_uri = ${sender.actorUri}) AS created_at`,
+          );
     const [row] = parseRows(FollowFactsRow, (await statement.all()).results);
     return {
       followedByRecipient: row?.followed === 1,

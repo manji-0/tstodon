@@ -151,7 +151,7 @@ describe("filtered attribute", () => {
       keywords: ["nomatch"],
     });
     const narrowId = read(z.object({ id: z.string().min(1) }), narrowed.body).id;
-    void narrowId;
+    narrowId;
     const addStatus = await post(viewerEmail, "POST", `/api/v2/filters/${filterId}/statuses`, {
       status_id: statusId,
     });

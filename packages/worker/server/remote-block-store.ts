@@ -6,7 +6,7 @@ import {
   deleteRemoteBlockByActivity as deleteRemoteBlockByActivitySql,
   findRemoteBlock as findRemoteBlockSql,
   insertRemoteBlock as insertRemoteBlockSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-blocks";
 import { CountedRow, queryTyped, runTyped } from "./typed-sql";
 
 /**

@@ -1,10 +1,8 @@
 import { z } from "zod";
 import { err, ok, type Result } from "neverthrow";
 import { jsonStringArray, runD1, type RepositoryError } from "./d1";
-import {
-  listMediaObjectKeysForAccount as listMediaObjectKeysForAccountSql,
-  listSensitizedAccountIds as listSensitizedAccountIdsSql,
-} from "./generated/prisma/sql";
+import { listSensitizedAccountIds as listSensitizedAccountIdsSql } from "./db/queries/account-flags";
+import { listMediaObjectKeysForAccount as listMediaObjectKeysForAccountSql } from "./db/queries/media-attachments";
 import { queryTyped } from "./typed-sql";
 
 const AccountIdRow = z.object({ account_id: z.string() });

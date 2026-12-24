@@ -1,34 +1,19 @@
-import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
+import { queryPlan } from "../test/query-plan";
+import type { Statement } from "./db/builder";
+import { dismissNotificationGroup } from "./db/queries/notification-dismissals";
 import {
-  dismissNotificationGroup,
-  findNotificationGroupBucket,
   listNotifications,
   listNotificationsAscending,
+  findNotificationGroupBucket,
   pageNotificationGroupsNewer,
   pageNotificationGroupsOlder,
   summarizeNotificationGroups,
-} from "./generated/prisma/sql";
-import { d1PrepareTyped } from "./typed-sql";
-
-const PlanRow = z.object({ detail: z.string() });
+} from "./db/queries/notifications";
 
 /** The plan lines that read `notifications`, aliased `n`, `g` or `next` in these statements. */
-const notificationReads = async (typed: {
-  sql: string;
-  values: ReadonlyArray<unknown>;
-}): Promise<string[]> => {
-  const { results } = await d1PrepareTyped(env.DB, {
-    sql: `EXPLAIN QUERY PLAN ${typed.sql}`,
-    values: typed.values,
-  }).all();
-  return z
-    .array(PlanRow)
-    .parse(results)
-    .map((row) => row.detail)
-    .filter((detail) => /^(SCAN|SEARCH) (n|g|next)\b/.test(detail));
-};
+const notificationReads = async (statement: Statement): Promise<string[]> =>
+  (await queryPlan(statement)).filter((detail) => /^(SCAN|SEARCH) (n|g|next)\b/.test(detail));
 
 /**
  * A read that walks every notification of the account, or of every account:

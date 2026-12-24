@@ -3,10 +3,8 @@ import type { Result } from "neverthrow";
 import { type RepositoryError, runD1 } from "./d1";
 import { nowIso } from "./clock";
 import { queryTyped, runTyped } from "./typed-sql";
-import {
-  dismissSuggestion as dismissSuggestionSql,
-  listSuggestionExclusionIds as listSuggestionExclusionIdsSql,
-} from "./generated/prisma/sql";
+import { listSuggestionExclusionIds as listSuggestionExclusionIdsSql } from "./db/queries/follows";
+import { dismissSuggestion as dismissSuggestionSql } from "./db/queries/suggestion-dismissals";
 
 const IdRow = z.object({ id: z.string().nullable() });
 

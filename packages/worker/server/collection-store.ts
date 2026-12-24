@@ -1,15 +1,12 @@
+import { and, asc, eq, or, sql } from "drizzle-orm";
+import { inJsonList, jsonValues, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { normalizeHashtag } from "@tstodon/core";
 import { Collection, type CollectionItemState } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
-import {
-  jsonStringArray,
-  parseRows,
-  type RepositoryError,
-  runD1,
-  runD1Batch,
-  sqlInJsonEach,
-} from "./d1";
+import { jsonStringArray, parseRows, type RepositoryError, runD1, runD1Batch } from "./d1";
 import { recordTagNames } from "./hashtags";
 import { RemoteAccountId } from "./remote-account-id";
 
@@ -42,8 +39,7 @@ type ItemRow = z.infer<typeof ItemRow>;
 
 const CountRow = z.object({ count: z.number() });
 
-const COLLECTION_COLUMNS =
-  "c.id, c.account_id, c.name, c.description, c.language, c.sensitive, c.discoverable, c.tag_name, c.created_at, c.updated_at";
+const COLLECTION_COLUMNS = sql`c.id, c.account_id, c.name, c.description, c.language, c.sensitive, c.discoverable, c.tag_name, c.created_at, c.updated_at`;
 
 /** Collections with their items; a row that does not parse into the domain model is left out. */
 const withItems = async (
@@ -53,14 +49,24 @@ const withItems = async (
   if (rows.length === 0) {
     return [];
   }
-  const { results } = await db
-    .prepare(
-      `SELECT id, collection_id, account_id, actor_uri, position, state, activity_uri, approval_uri,
-         created_at FROM collection_items
-       WHERE collection_id ${sqlInJsonEach()} ORDER BY position, id`,
-    )
-    .bind(jsonStringArray(rows.map((row) => row.id)))
-    .all();
+  const { results } = await d1PrepareTyped(
+    db,
+    qb
+      .select({
+        id: t.collectionItems.id,
+        collection_id: t.collectionItems.collectionId,
+        account_id: t.collectionItems.accountId,
+        actor_uri: t.collectionItems.actorUri,
+        position: t.collectionItems.position,
+        state: t.collectionItems.state,
+        activity_uri: t.collectionItems.activityUri,
+        approval_uri: t.collectionItems.approvalUri,
+        created_at: t.collectionItems.createdAt,
+      })
+      .from(t.collectionItems)
+      .where(inJsonList(t.collectionItems.collectionId, jsonStringArray(rows.map((row) => row.id))))
+      .orderBy(asc(t.collectionItems.position), asc(t.collectionItems.id)),
+  ).all();
   const items = new Map<string, ItemRow[]>();
   for (const item of parseRows(ItemRow, results)) {
     items.set(item.collection_id, [...(items.get(item.collection_id) ?? []), item]);
@@ -97,10 +103,10 @@ export const findCollection = async (
   id: string,
 ): Promise<Result<Collection | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(`SELECT ${COLLECTION_COLUMNS} FROM collections c WHERE c.id = ?`)
-      .bind(id)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${COLLECTION_COLUMNS} FROM collections c WHERE c.id = ${id}`,
+    ).all();
     const [found] = await withItems(db, parseRows(CollectionRow, results));
     return found;
   });
@@ -111,13 +117,11 @@ export const findCollectionOfItem = async (
   itemId: string,
 ): Promise<Result<Collection | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT ${COLLECTION_COLUMNS} FROM collections c
-         JOIN collection_items i ON i.collection_id = c.id WHERE i.id = ?`,
-      )
-      .bind(itemId)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${COLLECTION_COLUMNS} FROM collections c
+         JOIN collection_items i ON i.collection_id = c.id WHERE i.id = ${itemId}`,
+    ).all();
     const [found] = await withItems(db, parseRows(CollectionRow, results));
     return found;
   });
@@ -129,13 +133,11 @@ export const pageCollectionsByAge = async (
   page: OffsetPage,
 ): Promise<Result<ReadonlyArray<Collection>, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT ${COLLECTION_COLUMNS} FROM collections c WHERE c.account_id = ?
-         ORDER BY c.id LIMIT ? OFFSET ?`,
-      )
-      .bind(accountId, page.limit, page.offset)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${COLLECTION_COLUMNS} FROM collections c WHERE c.account_id = ${accountId}
+         ORDER BY c.id LIMIT ${page.limit} OFFSET ${page.offset}`,
+    ).all();
     return withItems(db, parseRows(CollectionRow, results));
   });
 
@@ -147,10 +149,10 @@ export const findCollections = async (
   ids.length === 0
     ? ok([])
     : runD1(async () => {
-        const { results } = await db
-          .prepare(`SELECT ${COLLECTION_COLUMNS} FROM collections c WHERE c.id ${sqlInJsonEach()}`)
-          .bind(jsonStringArray(ids))
-          .all();
+        const { results } = await d1PrepareTyped(
+          db,
+          sql`SELECT ${COLLECTION_COLUMNS} FROM collections c WHERE c.id IN ${jsonValues(jsonStringArray(ids))}`,
+        ).all();
         return withItems(db, parseRows(CollectionRow, results));
       });
 
@@ -162,10 +164,13 @@ export const findItemCollectionIds = async (
   itemIds.length === 0
     ? ok(new Map())
     : runD1(async () => {
-        const { results } = await db
-          .prepare(`SELECT id, collection_id FROM collection_items WHERE id ${sqlInJsonEach()}`)
-          .bind(jsonStringArray(itemIds))
-          .all();
+        const { results } = await d1PrepareTyped(
+          db,
+          qb
+            .select({ id: t.collectionItems.id, collection_id: t.collectionItems.collectionId })
+            .from(t.collectionItems)
+            .where(inJsonList(t.collectionItems.id, jsonStringArray(itemIds))),
+        ).all();
         const rows = parseRows(z.object({ id: z.string(), collection_id: z.string() }), results);
         return new Map(rows.map((row) => [row.id, row.collection_id]));
       });
@@ -183,14 +188,12 @@ export const listAccountCollections = async (
   all: boolean,
 ): Promise<Result<ReadonlyArray<Collection>, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT ${COLLECTION_COLUMNS} FROM collections c
-         WHERE c.account_id = ?1 AND (?2 = 1 OR c.discoverable = 1)
-         ORDER BY c.created_at DESC, c.id DESC LIMIT ?3 OFFSET ?4`,
-      )
-      .bind(accountId, all ? 1 : 0, page.limit, page.offset)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${COLLECTION_COLUMNS} FROM collections c
+         WHERE c.account_id = ${accountId} AND (${all ? 1 : 0} = 1 OR c.discoverable = 1)
+         ORDER BY c.created_at DESC, c.id DESC LIMIT ${page.limit} OFFSET ${page.offset}`,
+    ).all();
     return withItems(db, parseRows(CollectionRow, results));
   });
 
@@ -200,10 +203,13 @@ export const countAccountCollections = async (
   accountId: string,
 ): Promise<Result<number, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare("SELECT COUNT(*) AS count FROM collections WHERE account_id = ?")
-      .bind(accountId)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ count: sql`COUNT(*)`.as("count") })
+        .from(t.collections)
+        .where(eq(t.collections.accountId, accountId)),
+    ).all();
     return parseRows(CountRow, results)[0]?.count ?? 0;
   });
 
@@ -217,14 +223,12 @@ export const listFeaturedInCollections = async (
   page: OffsetPage,
 ): Promise<Result<ReadonlyArray<Collection>, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT ${COLLECTION_COLUMNS} FROM collection_items i
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${COLLECTION_COLUMNS} FROM collection_items i
          JOIN collections c ON c.id = i.collection_id
-         WHERE i.account_id = ?1 ORDER BY i.id LIMIT ?2 OFFSET ?3`,
-      )
-      .bind(accountId, page.limit, page.offset)
-      .all();
+         WHERE i.account_id = ${accountId} ORDER BY i.id LIMIT ${page.limit} OFFSET ${page.offset}`,
+    ).all();
     return withItems(db, parseRows(CollectionRow, results));
   });
 
@@ -233,10 +237,13 @@ export const countFeaturedInCollections = async (
   accountId: string,
 ): Promise<Result<number, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare("SELECT COUNT(*) AS count FROM collection_items WHERE account_id = ?")
-      .bind(accountId)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ count: sql`COUNT(*)`.as("count") })
+        .from(t.collectionItems)
+        .where(eq(t.collectionItems.accountId, accountId)),
+    ).all();
     return parseRows(CountRow, results)[0]?.count ?? 0;
   });
 
@@ -250,23 +257,15 @@ const insertItemStatement = (
   db: D1Database,
   collectionId: string,
   item: Collection["items"][number],
-): D1PreparedStatement =>
-  db
-    .prepare(
-      `INSERT INTO collection_items
+): D1PreparedStatement => {
+  const [accountId, actorUri] = accountColumns(item.accountId);
+  return d1PrepareTyped(
+    db,
+    sql`INSERT INTO collection_items
          (id, collection_id, account_id, actor_uri, position, state, activity_uri, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      item.id,
-      collectionId,
-      ...accountColumns(item.accountId),
-      item.position,
-      item.state,
-      item.activityUri ?? null,
-      item.createdAt,
-      item.createdAt,
-    );
+       VALUES (${item.id}, ${collectionId}, ${accountId}, ${actorUri}, ${item.position}, ${item.state}, ${item.activityUri ?? null}, ${item.createdAt}, ${item.createdAt})`,
+  );
+};
 
 /** Store a new collection, its items and its topic tag, in one batch. */
 export const insertCollection = async (
@@ -276,24 +275,21 @@ export const insertCollection = async (
   (
     await runD1Batch(db, [
       ...recordTagNames(db, collection.tagName === null ? [] : [collection.tagName]),
-      db
-        .prepare(
-          `INSERT INTO collections
-             (id, account_id, name, description, language, sensitive, discoverable, tag_name, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          collection.id,
-          collection.accountId,
-          collection.name,
-          collection.description,
-          collection.language,
-          collection.sensitive ? 1 : 0,
-          collection.discoverable ? 1 : 0,
-          collection.tagName,
-          collection.createdAt,
-          collection.updatedAt,
-        ),
+      d1PrepareTyped(
+        db,
+        qb.insert(t.collections).values({
+          id: collection.id,
+          accountId: collection.accountId,
+          name: collection.name,
+          description: collection.description,
+          language: collection.language,
+          sensitive: collection.sensitive ? 1 : 0,
+          discoverable: collection.discoverable ? 1 : 0,
+          tagName: collection.tagName,
+          createdAt: collection.createdAt,
+          updatedAt: collection.updatedAt,
+        }),
+      ),
       ...collection.items.map((item) => insertItemStatement(db, collection.id, item)),
     ])
   ).map(() => undefined);
@@ -306,21 +302,21 @@ export const updateCollection = async (
   (
     await runD1Batch(db, [
       ...recordTagNames(db, collection.tagName === null ? [] : [collection.tagName]),
-      db
-        .prepare(
-          `UPDATE collections SET name = ?, description = ?, language = ?, sensitive = ?,
-             discoverable = ?, tag_name = ?, updated_at = ? WHERE id = ?`,
-        )
-        .bind(
-          collection.name,
-          collection.description,
-          collection.language,
-          collection.sensitive ? 1 : 0,
-          collection.discoverable ? 1 : 0,
-          collection.tagName,
-          collection.updatedAt,
-          collection.id,
-        ),
+      d1PrepareTyped(
+        db,
+        qb
+          .update(t.collections)
+          .set({
+            name: collection.name,
+            description: collection.description,
+            language: collection.language,
+            sensitive: collection.sensitive ? 1 : 0,
+            discoverable: collection.discoverable ? 1 : 0,
+            tagName: collection.tagName,
+            updatedAt: collection.updatedAt,
+          })
+          .where(eq(t.collections.id, collection.id)),
+      ),
     ])
   ).map(() => undefined);
 
@@ -329,7 +325,7 @@ export const deleteCollection = async (
   id: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db.prepare("DELETE FROM collections WHERE id = ?").bind(id).run();
+    await d1PrepareTyped(db, qb.delete(t.collections).where(eq(t.collections.id, id))).run();
   });
 
 export type InsertItemError = RepositoryError | Readonly<{ kind: "AlreadyFeatured" }>;
@@ -351,25 +347,15 @@ export const insertCollectionItem = async (
 ): Promise<Result<number, InsertItemError>> => {
   const [accountId, actorUri] = accountColumns(item.accountId);
   const written = await runD1(async () =>
-    db
-      .prepare(
-        `INSERT INTO collection_items
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO ${t.collectionItems}
            (id, collection_id, account_id, actor_uri, position, state, activity_uri, created_at, updated_at)
-         SELECT ?1, ?2, ?3, ?4, COALESCE(MAX(position), 0) + 1, ?5, ?6, ?7, ?7
-         FROM collection_items WHERE collection_id = ?2
+         SELECT ${item.id}, ${collectionId}, ${accountId}, ${actorUri}, COALESCE(MAX(position), 0) + 1, ${item.state}, ${item.activityUri ?? null}, ${item.createdAt}, ${item.createdAt}
+         FROM ${t.collectionItems} WHERE collection_id = ${collectionId}
          ON CONFLICT DO NOTHING
          RETURNING position`,
-      )
-      .bind(
-        item.id,
-        collectionId,
-        accountId,
-        actorUri,
-        item.state,
-        item.activityUri ?? null,
-        item.createdAt,
-      )
-      .all(),
+    ).all(),
   );
   if (written.isErr()) {
     return err(written.error);
@@ -383,7 +369,10 @@ export const deleteCollectionItem = async (
   itemId: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db.prepare("DELETE FROM collection_items WHERE id = ?").bind(itemId).run();
+    await d1PrepareTyped(
+      db,
+      qb.delete(t.collectionItems).where(eq(t.collectionItems.id, itemId)),
+    ).run();
   });
 
 /** A topic named in a request: a stored tag, or the name a new one would take. */
@@ -398,7 +387,10 @@ export const findTag = async (
 ): Promise<Result<TagLookup, RepositoryError>> => {
   const name = normalizeHashtag(raw);
   return runD1(async () => {
-    const { results } = await db.prepare("SELECT usable FROM tags WHERE name = ?").bind(name).all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb.select({ usable: t.tags.usable }).from(t.tags).where(eq(t.tags.name, name)),
+    ).all();
     const [row] = parseRows(z.object({ usable: z.number() }), results);
     return row === undefined
       ? ({ kind: "New", name } as const)
@@ -419,20 +411,18 @@ export const findRemoteStanding = async (
   actorUri: string,
 ): Promise<Result<RemoteStanding, RepositoryError>> =>
   runD1(async () => {
-    const row = await db
-      .prepare(
-        `SELECT
-           EXISTS (SELECT 1 FROM outbound_follows
-                   WHERE account_id = ?1 AND actor_uri = ?2 AND state = 'Accepted') AS owner_follows,
-           EXISTS (SELECT 1 FROM remote_follows
-                   WHERE target_account_id = ?1 AND remote_actor_uri = ?2
+    const row = await d1PrepareTyped(
+      db,
+      sql`SELECT
+           EXISTS (SELECT 1 FROM ${t.outboundFollows}
+                   WHERE account_id = ${ownerId} AND actor_uri = ${actorUri} AND state = 'Accepted') AS owner_follows,
+           EXISTS (SELECT 1 FROM ${t.remoteFollows}
+                   WHERE target_account_id = ${ownerId} AND remote_actor_uri = ${actorUri}
                      AND follow_kind = 'Accepted') AS target_follows,
-           EXISTS (SELECT 1 FROM blocks WHERE blocker_account_id = ?1 AND target_actor_uri = ?2)
-           OR EXISTS (SELECT 1 FROM remote_blocks WHERE account_id = ?1 AND actor_uri = ?2)
+           EXISTS (SELECT 1 FROM ${t.blocks} WHERE blocker_account_id = ${ownerId} AND target_actor_uri = ${actorUri})
+           OR EXISTS (SELECT 1 FROM ${t.remoteBlocks} WHERE account_id = ${ownerId} AND actor_uri = ${actorUri})
              AS blocked`,
-      )
-      .bind(ownerId, actorUri)
-      .all();
+    ).all();
     const [standing] = parseRows(
       z.object({ owner_follows: z.number(), target_follows: z.number(), blocked: z.number() }),
       row.results,
@@ -453,18 +443,29 @@ export const blockedAccountIds = async (
   accountIds.length === 0
     ? ok(new Set())
     : runD1(async () => {
-        const { results } = await db
-          .prepare(
-            `SELECT target_account_id, target_actor_uri FROM blocks
-             WHERE blocker_account_id = ?
-               AND (target_account_id ${sqlInJsonEach()} OR target_actor_uri ${sqlInJsonEach()})`,
-          )
-          .bind(
-            viewerId,
-            jsonStringArray([...new Set(accountIds)]),
-            jsonStringArray(accountIds.flatMap((id) => RemoteAccountId.decode(id).unwrapOr([]))),
-          )
-          .all();
+        const { results } = await d1PrepareTyped(
+          db,
+          qb
+            .select({
+              target_account_id: t.blocks.targetAccountId,
+              target_actor_uri: t.blocks.targetActorUri,
+            })
+            .from(t.blocks)
+            .where(
+              and(
+                eq(t.blocks.blockerAccountId, viewerId),
+                or(
+                  inJsonList(t.blocks.targetAccountId, jsonStringArray([...new Set(accountIds)])),
+                  inJsonList(
+                    t.blocks.targetActorUri,
+                    jsonStringArray(
+                      accountIds.flatMap((id) => RemoteAccountId.decode(id).unwrapOr([])),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ).all();
         return new Set(
           parseRows(
             z.object({ target_account_id: z.string().nullable(), target_actor_uri: z.string() }),
@@ -485,21 +486,19 @@ export const findRemoteItem = async (
   Result<Readonly<{ collection: Collection; itemId: string }> | undefined, RepositoryError>
 > =>
   runD1(async () => {
-    const column = by.column === "activity" ? "activity_uri" : "approval_uri";
-    const { results } = await db
-      .prepare(
-        `SELECT id, collection_id FROM collection_items WHERE ${column} = ? AND actor_uri = ?`,
-      )
-      .bind(by.uri, by.actorUri)
-      .all();
+    const column = sql.raw(by.column === "activity" ? "activity_uri" : "approval_uri");
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, collection_id FROM collection_items WHERE ${column} = ${by.uri} AND actor_uri = ${by.actorUri}`,
+    ).all();
     const [row] = parseRows(z.object({ id: z.string(), collection_id: z.string() }), results);
     if (row === undefined) {
       return undefined;
     }
-    const { results: rows } = await db
-      .prepare(`SELECT ${COLLECTION_COLUMNS} FROM collections c WHERE c.id = ?`)
-      .bind(row.collection_id)
-      .all();
+    const { results: rows } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${COLLECTION_COLUMNS} FROM collections c WHERE c.id = ${row.collection_id}`,
+    ).all();
     const [collection] = await withItems(db, parseRows(CollectionRow, rows));
     return collection && { collection, itemId: row.id };
   });
@@ -512,12 +511,13 @@ export const acceptRemoteItem = async (
   at: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        "UPDATE collection_items SET state = 'accepted', approval_uri = ?, updated_at = ? WHERE id = ?",
-      )
-      .bind(approvalUri, at, itemId)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .update(t.collectionItems)
+        .set({ state: "accepted", approvalUri: approvalUri, updatedAt: at })
+        .where(eq(t.collectionItems.id, itemId)),
+    ).run();
   });
 
 /**
@@ -529,14 +529,23 @@ export const listCollectionMemberInboxes = async (
   collectionId: string,
 ): Promise<Result<ReadonlyArray<string>, RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT DISTINCT COALESCE(a.shared_inbox_uri, a.inbox_uri) AS inbox FROM collection_items i
-         JOIN remote_actors a ON a.actor_uri = i.actor_uri
-         WHERE i.collection_id = ? AND i.state IN ('pending', 'accepted')`,
-      )
-      .bind(collectionId)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .selectDistinct({
+          inbox: sql`COALESCE(${t.remoteActors.sharedInboxUri}, ${t.remoteActors.inboxUri})`.as(
+            "inbox",
+          ),
+        })
+        .from(t.collectionItems)
+        .innerJoin(t.remoteActors, eq(t.remoteActors.actorUri, t.collectionItems.actorUri))
+        .where(
+          and(
+            eq(t.collectionItems.collectionId, collectionId),
+            sql`${t.collectionItems.state} IN ('pending', 'accepted')`,
+          ),
+        ),
+    ).all();
     return parseRows(z.object({ inbox: z.string() }), results).map((row) => row.inbox);
   });
 
@@ -547,8 +556,11 @@ export const setCollectionItemState = async (
   at: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare("UPDATE collection_items SET state = ?, updated_at = ? WHERE id = ?")
-      .bind(state, at, itemId)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .update(t.collectionItems)
+        .set({ state: state, updatedAt: at })
+        .where(eq(t.collectionItems.id, itemId)),
+    ).run();
   });

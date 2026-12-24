@@ -1,3 +1,4 @@
+import { type SQL, sql } from "drizzle-orm";
 import { entityIdInstant, firstEntityIdAt, nextEntityId } from "./ids";
 
 /** Mastodon's `max_id` / `since_id` / `min_id` id cursors. */
@@ -68,24 +69,23 @@ export const pageInOrder = <T extends Readonly<{ id: string }>>(
 
 /**
  * The cursor as a SQL `where` / `order` pair over the status id `column`
- * (`id` unless a join drives from another table's copy of it), with its binds.
+ * (`id` unless a join drives from another table's copy of it).
  */
 export const idCursorFragment = (
   cursor: IdCursor = {},
-  column = "id",
-): Readonly<{ where: string; order: string; binds: string[] }> => {
+  column: SQL = sql`id`,
+): Readonly<{ where: SQL; order: SQL }> => {
   const { onlyId, after, before, ascending } = idCursorBounds(cursor);
   if (onlyId.length > 0) {
-    return { where: `AND ${column} = ?`, order: "", binds: [onlyId] };
+    return { where: sql`AND ${column} = ${onlyId}`, order: sql`` };
   }
   const bounds = [
-    ...(after.length > 0 ? [{ sql: `AND ${column} > ?`, bind: after }] : []),
-    ...(before.length > 0 ? [{ sql: `AND ${column} < ?`, bind: before }] : []),
+    ...(after.length > 0 ? [sql`AND ${column} > ${after}`] : []),
+    ...(before.length > 0 ? [sql`AND ${column} < ${before}`] : []),
   ];
   return {
-    where: bounds.map((bound) => bound.sql).join(" "),
-    order: `ORDER BY ${column} ${ascending ? "ASC" : "DESC"}`,
-    binds: bounds.map((bound) => bound.bind),
+    where: sql.join(bounds, sql` `),
+    order: ascending ? sql`ORDER BY ${column} ASC` : sql`ORDER BY ${column} DESC`,
   };
 };
 

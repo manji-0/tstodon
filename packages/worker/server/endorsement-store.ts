@@ -1,14 +1,15 @@
+import { sql } from "drizzle-orm";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
 import { newEntityId } from "./ids";
 import { nowIso } from "./clock";
 import { type IdCursor, idCursorFragment } from "./id-cursor";
-import { queryTyped, runTyped } from "./typed-sql";
+import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import {
   deleteEndorsement as deleteEndorsementSql,
   insertEndorsement as insertEndorsementSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/endorsements";
 
 const TargetActorUriRow = z.object({ target_actor_uri: z.string() });
 
@@ -51,15 +52,11 @@ export const listEndorsements = async (
   >
 > =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(page.kind === "Page" ? page.cursor : {});
-    const statement = db.prepare(
-      `SELECT id, target_account_id, target_actor_uri FROM endorsements
-       WHERE account_id = ? ${where} ${order}${page.kind === "Page" ? " LIMIT ?" : ""}`,
-    );
-    const { results } = await (
-      page.kind === "Page"
-        ? statement.bind(viewerId, ...binds, page.limit)
-        : statement.bind(viewerId, ...binds)
+    const { where, order } = idCursorFragment(page.kind === "Page" ? page.cursor : {});
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, target_account_id, target_actor_uri FROM endorsements
+       WHERE account_id = ${viewerId} ${where} ${order}${page.kind === "Page" ? sql` LIMIT ${page.limit}` : sql``}`,
     ).all();
     const rows = parseRows(
       z.object({

@@ -7,7 +7,7 @@ import {
   claimRemoteStatusThreadResolve,
   findRemoteThreadResolveExhausted,
   releaseRemoteStatusThreadResolve,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-statuses";
 import { queryTyped, runTyped } from "./typed-sql";
 
 /**

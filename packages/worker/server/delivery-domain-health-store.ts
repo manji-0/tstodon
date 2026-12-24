@@ -17,7 +17,7 @@ import {
   listDeliveryDomainHealth as listDeliveryDomainHealthSql,
   listUnavailableDeliveryDomains as listUnavailableDeliveryDomainsSql,
   upsertDeliveryDomainHealth as upsertDeliveryDomainHealthSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/delivery-domain-health";
 import { writeMetric } from "./metrics";
 import { queryTyped, runTyped } from "./typed-sql";
 

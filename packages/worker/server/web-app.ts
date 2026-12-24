@@ -21,11 +21,9 @@ import { type Appearance, DEFAULT_APPEARANCE, findAppearance, themeColorMetas } 
 import { accessAssertion, accessConfigured } from "./access-jwt";
 import { browserFacingOrigin, browserSession } from "./browser-session";
 import { runD1 } from "./d1";
-import {
-  ensureWebAccessToken,
-  ensureWebApplication,
-  findWebSettings,
-} from "./generated/prisma/sql";
+import { ensureWebAccessToken } from "./db/queries/oauth-access-tokens";
+import { ensureWebApplication } from "./db/queries/oauth-applications";
+import { findWebSettings } from "./db/queries/web-settings";
 import { sha256Hex } from "./oauth-store";
 import { credentialAccountDocument } from "./routes/accounts/credentials";
 import { collectionDocumentById } from "./routes/collections-activitypub";

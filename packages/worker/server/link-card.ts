@@ -14,7 +14,7 @@ import {
   listLinkCards as listLinkCardsSql,
   listStaleLinkCards as listStaleLinkCardsSql,
   upsertLinkCard as upsertLinkCardSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/link-cards";
 import { suspendedDomains } from "./admin-domain-block-store";
 import { federationAllowHosts, parseInstanceIdentity } from "./runtime-config";
 import { setRemoteStatusCard } from "./status-card-store";

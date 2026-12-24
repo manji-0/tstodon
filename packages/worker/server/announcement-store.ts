@@ -3,12 +3,14 @@ import { err, ok, type Result } from "neverthrow";
 import { nowIso } from "./clock";
 import { runD1, type RepositoryError } from "./d1";
 import {
-  deleteAnnouncementReaction as deleteAnnouncementReactionSql,
   listAnnouncementDismissals as listAnnouncementDismissalsSql,
-  listAnnouncementReactions as listAnnouncementReactionsSql,
   upsertAnnouncementDismissal as upsertAnnouncementDismissalSql,
+} from "./db/queries/account-announcement-dismissals";
+import {
+  deleteAnnouncementReaction as deleteAnnouncementReactionSql,
+  listAnnouncementReactions as listAnnouncementReactionsSql,
   upsertAnnouncementReaction as upsertAnnouncementReactionSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/account-announcement-reactions";
 import { queryTyped, runTyped } from "./typed-sql";
 
 const AnnouncementIdRow = z.object({ announcement_id: z.string() });

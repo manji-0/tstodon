@@ -1,4 +1,9 @@
+import { and, eq, type SQL, sql } from "drizzle-orm";
+import { inJsonList, literal, qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import { type DomainBlockLimits, Hostname, type OutboxJob } from "@tstodon/domain";
+import type { Statement } from "./db/builder";
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { findDomainBlockById } from "./admin-domain-block-store";
@@ -8,7 +13,6 @@ import { startJob } from "./inline-job";
 import { measureJobPage } from "./metrics";
 import { nowIso } from "./clock";
 import { startSuspendedActorContentPurge } from "./suspended-actor-content";
-import type { TypedSqlLike } from "./typed-sql";
 
 /**
  * The limitation an instance domain block keeps on the actors it found when
@@ -34,20 +38,26 @@ const PAGE = 500;
 
 /**
  * The next page of actors whose account domain's key is in the range
- * `[?2, ?3)` after the cursor `(?4, ?5)`, `?6` of them, in the order the key's
+ * `[from, to)` after the cursor, {@link PAGE} of them, in the order the key's
  * index holds them (key, then row id), so a page reads its own rows and no
  * earlier ones. The actor URI's host is not read: Mastodon's
  * `Account.by_domain_and_subdomains` matches the account domain only.
  */
-export const RECORD_PAGE_SQL = `SELECT rowid AS row_id, host_key AS key, actor_uri FROM remote_actors
-    WHERE host_key >= ?2 AND host_key < ?3 AND (host_key, rowid) > (?4, ?5)
-    ORDER BY host_key, rowid LIMIT ?6`;
+export const recordPageSql = (
+  { from, to }: Readonly<{ from: string; to: string }>,
+  cursor: Cursor,
+): SQL => sql`SELECT rowid AS row_id, host_key AS key, actor_uri FROM remote_actors
+    WHERE host_key >= ${from} AND host_key < ${to} AND (host_key, rowid) > (${cursor.afterKey}, ${cursor.afterRowId})
+    ORDER BY host_key, rowid LIMIT ${PAGE}`;
 
 const PageRow = z.object({ row_id: z.number(), key: z.string(), actor_uri: z.string() });
 
 /** Forget the admin's lifts of a block. */
 const forgetLifts = (db: D1Database, blockId: string): D1PreparedStatement =>
-  db.prepare("DELETE FROM remote_actor_domain_lifts WHERE domain_block_id = ?").bind(blockId);
+  d1PrepareTyped(
+    db,
+    qb.delete(t.remoteActorDomainLifts).where(eq(t.remoteActorDomainLifts.domainBlockId, blockId)),
+  );
 
 const isStart = (cursor: Cursor): boolean =>
   cursor.afterKey === START.afterKey && cursor.afterRowId === START.afterRowId;
@@ -71,39 +81,36 @@ const recordPage = (
   cursor: Cursor,
 ): Promise<Result<Cursor | undefined, RepositoryError>> =>
   runD1(async () => {
-    const { from, to } = hostKeyRange(domain);
-    const binds = [blockId, from, to, cursor.afterKey, cursor.afterRowId, PAGE];
+    const page = recordPageSql(hostKeyRange(domain), cursor);
     const results = await db.batch([
       ...(isStart(cursor) ? [forgetLifts(db, blockId)] : []),
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO remote_actor_domain_limits (domain_block_id, actor_uri)
-           SELECT ?1, p.actor_uri FROM (${RECORD_PAGE_SQL}) p
+      d1PrepareTyped(
+        db,
+        sql`INSERT OR IGNORE INTO remote_actor_domain_limits (domain_block_id, actor_uri)
+           SELECT ${blockId}, p.actor_uri FROM (${page}) p
            WHERE EXISTS (
-             SELECT 1 FROM domain_blocks WHERE id = ?1 AND severity IN ('silence', 'suspend')
+             SELECT 1 FROM domain_blocks WHERE id = ${blockId} AND severity IN ('silence', 'suspend')
            )`,
-        )
-        .bind(...binds),
-      db
-        .prepare(
-          `INSERT OR REPLACE INTO remote_actor_content_purges (actor_uri, before)
-           SELECT p.actor_uri, ?7 FROM (${RECORD_PAGE_SQL}) p
-           WHERE EXISTS (SELECT 1 FROM domain_blocks WHERE id = ?1 AND severity = 'suspend')
+      ),
+      d1PrepareTyped(
+        db,
+        sql`INSERT OR REPLACE INTO remote_actor_content_purges (actor_uri, before)
+           SELECT p.actor_uri, ${nowIso()} FROM (${page}) p
+           WHERE EXISTS (SELECT 1 FROM domain_blocks WHERE id = ${blockId} AND severity = 'suspend')
              AND EXISTS (
                SELECT 1 FROM remote_actor_domain_limits l
-               WHERE l.domain_block_id = ?1 AND l.actor_uri = p.actor_uri
+               WHERE l.domain_block_id = ${blockId} AND l.actor_uri = p.actor_uri
              )
              AND NOT EXISTS (
                SELECT 1 FROM remote_actor_domain_lifts x
-               WHERE x.domain_block_id = ?1 AND x.actor_uri = p.actor_uri AND x.severity = 'suspend'
+               WHERE x.domain_block_id = ${blockId} AND x.actor_uri = p.actor_uri AND x.severity = 'suspend'
              )
              AND NOT EXISTS (
                SELECT 1 FROM remote_actor_moderation m
                WHERE m.actor_uri = p.actor_uri AND m.moderation = 'Suspended'
              )`,
-        )
-        .bind(...binds, nowIso()),
-      db.prepare(RECORD_PAGE_SQL).bind(...binds),
+      ),
+      d1PrepareTyped(db, page),
     ]);
     const rows = parseRows(PageRow, results.at(-1)?.results);
     const last = rows.at(-1);
@@ -117,13 +124,12 @@ const recordPage = (
 const forgetPage = (db: D1Database, blockId: string): Promise<Result<number, RepositoryError>> =>
   runD1(async () => {
     const [deleted] = await db.batch([
-      db
-        .prepare(
-          `DELETE FROM remote_actor_domain_limits WHERE rowid IN (
-             SELECT rowid FROM remote_actor_domain_limits WHERE domain_block_id = ? LIMIT ?
-           )`,
-        )
-        .bind(blockId, PAGE),
+      d1PrepareTyped(
+        db,
+        qb.delete(t.remoteActorDomainLimits).where(sql`rowid IN (
+             SELECT rowid FROM remote_actor_domain_limits WHERE domain_block_id = ${blockId} LIMIT ${PAGE}
+           )`),
+      ),
       forgetLifts(db, blockId),
     ]);
     return deleted?.meta.changes ?? 0;
@@ -200,21 +206,19 @@ const BlockIdRow = z.object({ id: z.string() });
  */
 const listLiftedDomainBlockIds = (db: D1Database): Promise<Result<string[], RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `WITH RECURSIVE ids(id, n) AS (
-           SELECT (SELECT min(domain_block_id) FROM remote_actor_domain_limits), 1
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`WITH RECURSIVE ids(id, n) AS (
+           SELECT (SELECT min(domain_block_id) FROM ${t.remoteActorDomainLimits}), 1
            UNION ALL
-           SELECT (SELECT min(domain_block_id) FROM remote_actor_domain_limits WHERE domain_block_id > ids.id), n + 1
-           FROM ids WHERE ids.id IS NOT NULL AND n < ?
+           SELECT (SELECT min(domain_block_id) FROM ${t.remoteActorDomainLimits} WHERE domain_block_id > ids.id), n + 1
+           FROM ids WHERE ids.id IS NOT NULL AND n < ${RESUME_SCAN}
          )
          SELECT id FROM ids
          WHERE id IS NOT NULL AND NOT EXISTS (
-           SELECT 1 FROM domain_blocks d WHERE d.id = ids.id AND d.severity IN ('silence', 'suspend')
+           SELECT 1 FROM ${t.domainBlocks} d WHERE d.id = ids.id AND d.severity IN ('silence', 'suspend')
          )`,
-      )
-      .bind(RESUME_SCAN)
-      .all();
+    ).all();
     return parseRows(BlockIdRow, results).map((row) => row.id);
   });
 
@@ -250,19 +254,27 @@ export const listDomainSuspendedActors = async (
     return ok(new Set());
   }
   return runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT DISTINCT l.actor_uri FROM remote_actor_domain_limits l
-         JOIN domain_blocks d ON d.id = l.domain_block_id
-         WHERE d.severity = 'suspend' AND l.actor_uri IN (SELECT value FROM json_each(?))
-           AND NOT EXISTS (
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .selectDistinct({ actor_uri: t.remoteActorDomainLimits.actorUri })
+        .from(t.remoteActorDomainLimits)
+        .innerJoin(t.domainBlocks, eq(t.domainBlocks.id, t.remoteActorDomainLimits.domainBlockId))
+        .where(
+          and(
+            eq(t.domainBlocks.severity, literal("suspend")),
+            inJsonList(
+              t.remoteActorDomainLimits.actorUri,
+              jsonStringArray([...new Set(actorUris)]),
+            ),
+            sql`NOT EXISTS (
              SELECT 1 FROM remote_actor_domain_lifts x
-             WHERE x.domain_block_id = l.domain_block_id AND x.actor_uri = l.actor_uri
+             WHERE x.domain_block_id = ${t.remoteActorDomainLimits.domainBlockId} AND x.actor_uri = ${t.remoteActorDomainLimits.actorUri}
                AND x.severity = 'suspend'
            )`,
-      )
-      .bind(jsonStringArray([...new Set(actorUris)]))
-      .all();
+          ),
+        ),
+    ).all();
     return new Set(parseRows(ActorUriRow, results).map((row) => row.actor_uri));
   });
 };
@@ -272,8 +284,8 @@ export type LiftedSeverity = "silence" | "suspend";
 
 /**
  * The CTEs ending in `held(actor_uri, block_id, severity)`: the silences and
- * suspensions instance domain blocks hold on each actor the JSON array `?1`
- * lists, as `remote_actor_domain_rules` yields them. The view joins every
+ * suspensions instance domain blocks hold on each actor the JSON array
+ * `actorUrisJson` lists, as `remote_actor_domain_rules` yields them. The view joins every
  * block to an actor's key range, so it scans `domain_blocks` once per actor;
  * here each of the actor's host keys is spelled as its parent domains' keys,
  * each seeks `idx_domain_blocks_domain_key`, and the longest key that matches
@@ -281,8 +293,8 @@ export type LiftedSeverity = "silence" | "suspend";
  * read by actor. `CROSS JOIN` keeps the actors' rows outermost: without
  * `ANALYZE` statistics SQLite may otherwise scan `domain_blocks` first.
  */
-const HELD_CTES = `WITH RECURSIVE
-  listed(actor_uri) AS (SELECT DISTINCT value FROM json_each(?1)),
+const heldCtes = (actorUrisJson: string): SQL => sql`WITH RECURSIVE
+  listed(actor_uri) AS (SELECT DISTINCT value FROM json_each(${actorUrisJson})),
   keys(actor_uri, key) AS (
     SELECT r.actor_uri, r.host_key FROM remote_actors r
     WHERE r.actor_uri IN (SELECT actor_uri FROM listed) AND r.host_key IS NOT NULL
@@ -329,10 +341,10 @@ export const listLimitingDomainBlockIds = (
   severity: LiftedSeverity,
 ): Promise<Result<string[], RepositoryError>> =>
   runD1(async () => {
-    const { results } = await db
-      .prepare(`${HELD_CTES} SELECT DISTINCT block_id AS id FROM held WHERE severity = ?2`)
-      .bind(jsonStringArray([actorUri]), severity)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`${heldCtes(jsonStringArray([actorUri]))} SELECT DISTINCT block_id AS id FROM held WHERE severity = ${severity}`,
+    ).all();
     return parseRows(BlockIdRow, results).map((row) => row.id);
   });
 
@@ -346,12 +358,13 @@ export const liftDomainBlockLimitsSql = (
   actorUri: string,
   severity: LiftedSeverity,
   blockIds: ReadonlyArray<string>,
-): TypedSqlLike[] =>
-  blockIds.map((id) => ({
-    sql: `INSERT OR REPLACE INTO remote_actor_domain_lifts (domain_block_id, actor_uri, severity)
-          VALUES ($1, $2, $3)`,
-    values: [id, actorUri, severity],
-  }));
+): Statement[] =>
+  blockIds.map(
+    (
+      id,
+    ) => sql`INSERT OR REPLACE INTO remote_actor_domain_lifts (domain_block_id, actor_uri, severity)
+          VALUES (${id}, ${actorUri}, ${severity})`,
+  );
 
 const LimitsRow = z.object({ actor_uri: z.string(), silenced: z.number(), suspended: z.number() });
 
@@ -369,14 +382,12 @@ export const listDomainBlockLimits = async (
     return ok(new Map());
   }
   return runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `${HELD_CTES}
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`${heldCtes(jsonStringArray([...new Set(actorUris)]))}
          SELECT actor_uri, max(severity = 'silence') AS silenced, max(severity = 'suspend') AS suspended
          FROM held GROUP BY actor_uri`,
-      )
-      .bind(jsonStringArray([...new Set(actorUris)]))
-      .all();
+    ).all();
     return new Map(
       parseRows(LimitsRow, results).map(
         (row) =>

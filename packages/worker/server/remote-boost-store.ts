@@ -5,6 +5,7 @@ import {
   Visibility,
 } from "@tstodon/domain";
 import { schemaResult, warmSchemas } from "@tstodon/core";
+import { sql } from "drizzle-orm";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 import { nowIso } from "./clock";
@@ -13,18 +14,18 @@ import {
   deleteRemoteBoostByActivity as deleteRemoteBoostByActivitySql,
   findRemoteBoostById as findRemoteBoostByIdSql,
   insertRemoteBoost as insertRemoteBoostSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-boosts";
 import { type IdCursor, idCursorFragment } from "./id-cursor";
 import { feedFollowSql, type FollowedFeed, mentionsBlockedOrMutedSql } from "./followed-feed";
-import { SUPPRESSED_ACCOUNT_IDS_SQL, SUPPRESSED_ACTOR_URIS_SQL } from "./block-mute-store";
+import { suppressedAccountIds, suppressedActorUris } from "./block-mute-store";
 import { domainSuspendedActorSql } from "./domain-hidden-actors";
 import { visibilitySql } from "./sql-enums";
-import { CountedRow, queryTyped } from "./typed-sql";
+import { CountedRow, d1PrepareTyped, queryTyped } from "./typed-sql";
 
 const IdRow = z.object({ id: z.string() });
 
 /** The boosted status (`ls` or `rs`) is public or unlisted: anyone may see it. */
-const OPEN_TARGET_SQL = `COALESCE(ls.visibility, rs.visibility) IN ('public', 'unlisted')`;
+const OPEN_TARGET_SQL = sql`COALESCE(ls.visibility, rs.visibility) IN ('public', 'unlisted')`;
 
 /**
  * The boosted status is one a boost (`b`) may show: an open one, or the
@@ -33,7 +34,7 @@ const OPEN_TARGET_SQL = `COALESCE(ls.visibility, rs.visibility) IN ('public', 'u
  * after a public boost of it was stored. A query that uses this either reads
  * for a follower, or asks `OPEN_TARGET_SQL` of what it shows to anyone else.
  */
-const BOOSTABLE_TARGET_SQL = `(
+const BOOSTABLE_TARGET_SQL = sql`(
   ${OPEN_TARGET_SQL}
   OR (rs.visibility = 'private' AND rs.actor_uri = b.actor_uri)
 )`;
@@ -141,56 +142,33 @@ export const listFollowedRemoteBoosts = async (
 ): Promise<Result<RemoteBoostValue[], RepositoryError>> =>
   runD1(async () => {
     const now = nowIso();
-    const { where, order, binds } = idCursorFragment(cursor);
+    const { where, order } = idCursorFragment(cursor);
     const follows = feedFollowSql(feed);
     const mentions = mentionsBlockedOrMutedSql(accountId, now, {
-      local: "b.local_status_id",
-      remote: "b.remote_status_id",
+      local: sql`b.local_status_id`,
+      remote: sql`b.remote_status_id`,
     });
-    const { results } = await db
-      .prepare(
-        `SELECT * FROM (
+    const boostedActor = sql`COALESCE(rs.actor_uri, '')`;
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT * FROM (
            SELECT b.id, b.actor_uri, b.activity_id, b.local_status_id, b.remote_status_id,
                   b.visibility, b.published_at
            FROM remote_boosts b
            JOIN outbound_follows f
-             ON f.actor_uri = b.actor_uri AND f.account_id = ? AND f.state = 'Accepted'
-                AND f.reblogs <> 0 ${follows.sql}
+             ON f.actor_uri = b.actor_uri AND f.account_id = ${accountId} AND f.state = 'Accepted'
+                AND f.reblogs <> 0 ${follows}
            LEFT JOIN statuses ls ON ls.id = b.local_status_id
            LEFT JOIN remote_statuses rs ON rs.id = b.remote_status_id
            WHERE ${BOOSTABLE_TARGET_SQL}
-             AND (ls.id IS NULL OR ls.account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL})
-             AND b.actor_uri NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-             AND COALESCE(rs.actor_uri, '') NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-             AND NOT ${domainSuspendedActorSql("b.actor_uri")}
-             AND NOT ${domainSuspendedActorSql("COALESCE(rs.actor_uri, '')")}
-             AND NOT ${mentions.sql}
-         ) WHERE 1 = 1 ${where} ${order} LIMIT ?`,
-      )
-      .bind(
-        accountId,
-        ...follows.binds,
-        // `SUPPRESSED_ACCOUNT_IDS_SQL` takes the viewer three times and its clock.
-        accountId,
-        accountId,
-        accountId,
-        now,
-        // `SUPPRESSED_ACTOR_URIS_SQL`, twice: the viewer three times and its clock.
-        accountId,
-        accountId,
-        accountId,
-        now,
-        accountId,
-        accountId,
-        accountId,
-        now,
-        accountId,
-        accountId,
-        ...mentions.binds,
-        ...binds,
-        limit,
-      )
-      .all();
+             AND (ls.id IS NULL OR ls.account_id NOT IN ${suppressedAccountIds(accountId, now)})
+             AND b.actor_uri NOT IN ${suppressedActorUris(accountId, now)}
+             AND ${boostedActor} NOT IN ${suppressedActorUris(accountId, now)}
+             AND NOT ${domainSuspendedActorSql(sql`b.actor_uri`, accountId)}
+             AND NOT ${domainSuspendedActorSql(boostedActor, accountId)}
+             AND NOT ${mentions}
+         ) WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return (results ?? []).flatMap((raw) => remoteBoostFromRow(raw) ?? []);
   });
 
@@ -211,43 +189,27 @@ export const listActorRemoteBoosts = async (
   runD1(async () => {
     const viewer = viewerId ?? "";
     const now = nowIso();
-    const { where, order, binds } = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT * FROM (
+    const { where, order } = idCursorFragment(cursor);
+    const boostedActor = sql`COALESCE(rs.actor_uri, '')`;
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT * FROM (
            SELECT b.id, b.actor_uri, b.activity_id, b.local_status_id, b.remote_status_id,
                   b.visibility, b.published_at
            FROM remote_boosts b
            LEFT JOIN statuses ls ON ls.id = b.local_status_id
            LEFT JOIN remote_statuses rs ON rs.id = b.remote_status_id
-           WHERE b.actor_uri = ?
+           WHERE b.actor_uri = ${actorUri}
              AND ((b.visibility IN ('public', 'unlisted') AND ${OPEN_TARGET_SQL}) OR EXISTS (
                SELECT 1 FROM outbound_follows f
-               WHERE f.account_id = ? AND f.actor_uri = b.actor_uri AND f.state = 'Accepted'
+               WHERE f.account_id = ${viewer} AND f.actor_uri = b.actor_uri AND f.state = 'Accepted'
              ))
              AND ${BOOSTABLE_TARGET_SQL}
-             AND (ls.id IS NULL OR ls.account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL})
-             AND COALESCE(rs.actor_uri, '') NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-             AND NOT ${domainSuspendedActorSql("COALESCE(rs.actor_uri, '')")}
-         ) WHERE 1 = 1 ${where} ${order} LIMIT ?`,
-      )
-      .bind(
-        actorUri,
-        viewer,
-        // `SUPPRESSED_ACCOUNT_IDS_SQL` takes the viewer three times and its clock.
-        viewer,
-        viewer,
-        viewer,
-        now,
-        viewer,
-        viewer,
-        viewer,
-        now,
-        viewer,
-        ...binds,
-        limit,
-      )
-      .all();
+             AND (ls.id IS NULL OR ls.account_id NOT IN ${suppressedAccountIds(viewer, now)})
+             AND ${boostedActor} NOT IN ${suppressedActorUris(viewer, now)}
+             AND NOT ${domainSuspendedActorSql(boostedActor, viewer)}
+         ) WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return (results ?? []).flatMap((raw) => remoteBoostFromRow(raw) ?? []);
   });
 

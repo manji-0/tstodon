@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Statement } from "./db/builder";
 import { RemoteActorModeration } from "@tstodon/domain";
 import { err, type Result } from "neverthrow";
 import { nowIso } from "./clock";
@@ -9,8 +10,8 @@ import {
   findRemoteActorModeration as findRemoteActorModerationSql,
   listRemoteActorModerations as listRemoteActorModerationsSql,
   upsertRemoteActorModeration as upsertRemoteActorModerationSql,
-} from "./generated/prisma/sql";
-import { queryTyped, runTyped, type TypedSqlLike } from "./typed-sql";
+} from "./db/queries/remote-actor-moderation";
+import { queryTyped, runTyped } from "./typed-sql";
 
 const ModerationColumnsSchema = z.object({
   moderation: z.string().nullable(),
@@ -91,7 +92,7 @@ export const listRemoteActorModerations = async (
 export const remoteActorModerationSql = (
   actorUri: string,
   moderation: RemoteActorModeration,
-): TypedSqlLike =>
+): Statement =>
   RemoteActorModeration.isDefault(moderation)
     ? deleteRemoteActorModerationSql(actorUri)
     : upsertRemoteActorModerationSql(

@@ -9,12 +9,10 @@ import { type RepositoryError, runD1 } from "./d1";
 import { elapsedMs, writeMetric } from "./metrics";
 import { optionalEnvString } from "./runtime-config";
 import { runTyped } from "./typed-sql";
-import {
-  pruneInboxActivities as pruneInboxActivitiesSql,
-  pruneOutboundActivities as pruneOutboundActivitiesSql,
-  pruneTerminalDeliveries as pruneTerminalDeliveriesSql,
-  pruneUndoneBeforeArrival as pruneUndoneBeforeArrivalSql,
-} from "./generated/prisma/sql";
+import { pruneInboxActivities as pruneInboxActivitiesSql } from "./db/queries/inbox-activities";
+import { pruneOutboundActivities as pruneOutboundActivitiesSql } from "./db/queries/outbound-activities";
+import { pruneTerminalDeliveries as pruneTerminalDeliveriesSql } from "./db/queries/outbox-deliveries";
+import { pruneUndoneBeforeArrival as pruneUndoneBeforeArrivalSql } from "./db/queries/undone-before-arrival";
 
 /**
  * `OUTBOX_DELIVERY_RETENTION_DAYS`, `OUTBOUND_ACTIVITY_RETENTION_DAYS` and

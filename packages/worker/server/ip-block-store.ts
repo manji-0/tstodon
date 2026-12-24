@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   IpBlock,
   type IpBlockExpiry,
@@ -18,10 +19,10 @@ import {
   insertIpBlock as insertIpBlockSql,
   listIpBlocks as listIpBlocksSql,
   updateIpBlock as updateIpBlockSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/ip-blocks";
 import { type IdCursor, idCursorFragment } from "./id-cursor";
 import { newEntityId } from "./ids";
-import { queryTyped, runTyped } from "./typed-sql";
+import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 
 /**
  * The `ip_blocks` table. A row whose range or severity does
@@ -76,14 +77,12 @@ export const listIpBlockPage = async (
   limit: number,
 ): Promise<Result<IpBlockValue[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = idCursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT id, ip, severity, comment, created_at, expires_at
-         FROM ip_blocks WHERE 1 = 1 ${where} ${order} LIMIT ?`,
-      )
-      .bind(...binds, limit)
-      .all();
+    const { where, order } = idCursorFragment(cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT id, ip, severity, comment, created_at, expires_at
+         FROM ip_blocks WHERE 1 = 1 ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return parseRows(IpBlockRowSchema, results).flatMap(blockFromRow);
   });
 

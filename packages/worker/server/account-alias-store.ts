@@ -6,7 +6,7 @@ import {
   deleteAccountAlias as deleteAccountAliasSql,
   insertAccountAliasOrIgnore as insertAccountAliasOrIgnoreSql,
   listAccountAliases as listAccountAliasesSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/account-aliases";
 import { newEntityId } from "./ids";
 import { queryTyped, runTyped } from "./typed-sql";
 

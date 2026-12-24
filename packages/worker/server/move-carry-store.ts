@@ -2,11 +2,9 @@ import { warmSchemas } from "@tstodon/core";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { runD1, type RepositoryError } from "./d1";
-import {
-  listBlockersOfActor as listBlockersOfActorSql,
-  listMutersOfActor as listMutersOfActorSql,
-  listNotersOfActor as listNotersOfActorSql,
-} from "./generated/prisma/sql";
+import { listNotersOfActor as listNotersOfActorSql } from "./db/queries/account-notes";
+import { listBlockersOfActor as listBlockersOfActorSql } from "./db/queries/blocks";
+import { listMutersOfActor as listMutersOfActorSql } from "./db/queries/mutes";
 import { queryTyped } from "./typed-sql";
 
 /** One page of local accounts, in account id order; `next` is the cursor of the following page, if any. */

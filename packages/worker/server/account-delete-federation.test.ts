@@ -1,6 +1,7 @@
 import { schemaResult } from "@tstodon/core";
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { z } from "zod";
 import { ApActivityDocument, PUBLIC_COLLECTION } from "@tstodon/api/activitypub";
 import { expectContract } from "../test/api-contract";
@@ -266,7 +267,7 @@ describe("deleting a local account", () => {
       get: (target, key) => {
         if (key === "prepare") {
           return (sql: string) => {
-            if (sql.includes("INSERT INTO outbound_activities")) {
+            if (plainSql(sql).includes("INSERT INTO outbound_activities")) {
               throw new Error("the database refuses the Delete");
             }
             return target.prepare(sql);

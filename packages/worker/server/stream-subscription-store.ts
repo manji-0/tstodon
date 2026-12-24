@@ -9,7 +9,7 @@ import {
   insertStreamSubscription,
   listHubStreamSubscriptions as listHubStreamSubscriptionsSql,
   listPublicStreamSubscriptions as listPublicStreamSubscriptionsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/stream-subscriptions";
 import { queryTyped, runTyped } from "./typed-sql";
 
 /** A subscription as `stream_subscriptions` keeps it. */

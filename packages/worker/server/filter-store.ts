@@ -6,17 +6,19 @@ import { warmSchemas } from "@tstodon/core";
 import type { Result } from "neverthrow";
 import { z } from "zod";
 import {
-  deleteFilter as deleteFilterSql,
   deleteFilterStatusById as deleteFilterStatusByIdSql,
-  findFilterById as findFilterByIdSql,
   findFilterStatusById as findFilterStatusByIdSql,
-  insertFilter as insertFilterSql,
   insertFilterStatus as insertFilterStatusSql,
   listAccountFilterStatuses as listAccountFilterStatusesSql,
-  listFilters as listFiltersSql,
   listFilterStatuses as listFilterStatusesSql,
+} from "./db/queries/filter-statuses";
+import {
+  deleteFilter as deleteFilterSql,
+  findFilterById as findFilterByIdSql,
+  insertFilter as insertFilterSql,
+  listFilters as listFiltersSql,
   updateFilter as updateFilterSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/filters";
 import { parseJsonColumn } from "./json-column";
 
 const IdRow = z.object({ id: z.string() });

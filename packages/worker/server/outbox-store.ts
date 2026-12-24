@@ -1,4 +1,8 @@
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
 import { assertNever, Sensitive, type SensitiveValue, warmSchemas } from "@tstodon/core";
+import type { Statement } from "./db/builder";
 import {
   ActivityId,
   OutboxDelivery,
@@ -18,16 +22,18 @@ import {
   runTyped,
   runTypedBatch,
   runTypedBatchChunked,
-  type TypedSqlLike,
 } from "./typed-sql";
 import {
   findOutboundActivity as findOutboundActivitySql,
   findOutboundActivityWithSigner as findOutboundActivityWithSignerSql,
+  insertOutboundActivity as insertOutboundActivitySql,
+  listOutboundActivities as listOutboundActivitiesSql,
+} from "./db/queries/outbound-activities";
+import { insertOutboundDepartedSigner as insertOutboundDepartedSignerSql } from "./db/queries/outbound-departed-signers";
+import {
   findNextOutboxTargetDue as findNextOutboxTargetDueSql,
   findOutboxFanout as findOutboxFanoutSql,
   findOutboxTarget as findOutboxTargetSql,
-  insertOutboundActivity as insertOutboundActivitySql,
-  insertOutboundDepartedSigner as insertOutboundDepartedSignerSql,
   insertOutboxDeliveryFanout as insertOutboxDeliveryFanoutSql,
   insertOutboxTargetOrIgnore as insertOutboxTargetOrIgnoreSql,
   insertOutboxTargets as insertOutboxTargetsSql,
@@ -35,10 +41,9 @@ import {
   listDueOutboxTargets as listDueOutboxTargetsSql,
   listStuckOutboxTargets as listStuckOutboxTargetsSql,
   postponeOutboxTarget as postponeOutboxTargetSql,
-  listOutboundActivities as listOutboundActivitiesSql,
   updateOutboxFanout as updateOutboxFanoutSql,
   updateOutboxTarget as updateOutboxTargetSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/outbox-deliveries";
 
 export const OutboundActivityRowSchema = z.object({
   id: z.string().min(1),
@@ -256,27 +261,35 @@ export const insertForwardedActivity = async (
   const createdAt = nowIso();
   const fanout = persistColumns(OutboxDelivery.queued());
   const batched = await runD1Batch(db, [
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO outbound_activities
+    d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO ${t.outboundActivities}
            (id, account_id, kind, payload_json, created_at, forward_of)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(id, input.accountId, input.kind, input.payloadJson, createdAt, input.forwardOf),
-    db
-      .prepare(
-        `INSERT INTO outbox_deliveries (id, activity_id, kind, attempt_count, created_at, updated_at)
-         SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM outbound_activities WHERE id = ?)`,
-      )
-      .bind(newEntityId(), id, fanout.kind, fanout.attemptCount, createdAt, createdAt, id),
+         VALUES (${id}, ${input.accountId}, ${input.kind}, ${input.payloadJson}, ${createdAt}, ${input.forwardOf})`,
+    ),
+    d1PrepareTyped(
+      db,
+      sql`INSERT INTO ${t.outboxDeliveries} (id, activity_id, kind, attempt_count, created_at, updated_at)
+         SELECT ${newEntityId()}, ${id}, ${fanout.kind}, ${fanout.attemptCount}, ${createdAt}, ${createdAt} WHERE EXISTS (SELECT 1 FROM ${t.outboundActivities} WHERE id = ${id})`,
+    ),
     insertForwardAudienceStatement(db, id, input.audience),
-    db
-      .prepare(
-        `SELECT a.id, d.kind AS fanout FROM outbound_activities a
-         LEFT JOIN outbox_deliveries d ON d.activity_id = a.id AND d.inbox_url IS NULL
-         WHERE a.forward_of = ?`,
-      )
-      .bind(input.forwardOf),
+    d1PrepareTyped(
+      db,
+      qb
+        .select({
+          id: t.outboundActivities.id,
+          fanout: sql`${t.outboxDeliveries.kind}`.as("fanout"),
+        })
+        .from(t.outboundActivities)
+        .leftJoin(
+          t.outboxDeliveries,
+          and(
+            eq(t.outboxDeliveries.activityId, t.outboundActivities.id),
+            isNull(t.outboxDeliveries.inboxUrl),
+          ),
+        )
+        .where(eq(t.outboundActivities.forwardOf, input.forwardOf)),
+    ),
   ]);
   if (batched.isErr()) {
     return err(batched.error);
@@ -308,7 +321,7 @@ export type DepartedAccountActivity = Readonly<{
  */
 export const departedAccountActivityStatements = (
   activity: DepartedAccountActivity,
-): TypedSqlLike[] => {
+): Statement[] => {
   const createdAt = nowIso();
   const expanded = persistColumns({ kind: "Expanded" });
   const queued = persistColumns(OutboxDelivery.queued());
@@ -384,10 +397,15 @@ export const replaceOutboundPayload = async (
   payloadJson: string,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare("UPDATE outbound_activities SET payload_json = ? WHERE id = ? AND payload_json = ?")
-      .bind(payloadJson, id, previousJson)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .update(t.outboundActivities)
+        .set({ payloadJson: payloadJson })
+        .where(
+          and(eq(t.outboundActivities.id, id), eq(t.outboundActivities.payloadJson, previousJson)),
+        ),
+    ).run();
   });
 
 export const listOutboundActivities = async (

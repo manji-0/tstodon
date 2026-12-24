@@ -7,10 +7,12 @@ import { CountedRow, queryTyped } from "./typed-sql";
 export type CardWrite = "Always" | "IfMissing";
 import {
   listRemoteStatusCards as listRemoteStatusCardsSql,
-  listStatusCards as listStatusCardsSql,
   setRemoteStatusCard as setRemoteStatusCardSql,
+} from "./db/queries/remote-statuses";
+import {
+  listStatusCards as listStatusCardsSql,
   updateStatusCard as updateStatusCardSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/statuses";
 
 const IdCardJsonRow = z.object({ id: z.string(), card_json: z.string() });
 

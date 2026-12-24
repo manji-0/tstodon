@@ -7,7 +7,7 @@ import {
   findAccountProfile as findAccountProfileSql,
   listAccountProfiles as listAccountProfilesSql,
   upsertAccountProfile as upsertAccountProfileSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/account-profiles";
 import { queryTyped, runTyped } from "./typed-sql";
 import { parseJsonColumn } from "./json-column";
 

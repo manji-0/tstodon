@@ -1,3 +1,7 @@
+import { and, asc, desc, eq, gte, isNull, lt, type SQL, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import {
   ApiAnnualReportData,
   type AnnualReportState,
@@ -42,7 +46,7 @@ const reportOf = (row: z.infer<typeof ReportRow>): Result<AnnualReport, Reposito
     shareKey: row.share_key ?? undefined,
   }));
 
-const REPORT_COLUMNS = "account_id, year, schema_version, data_json, share_key";
+const REPORT_COLUMNS = sql`account_id, year, schema_version, data_json, share_key`;
 
 /** The account's report of `year`, if one was generated. */
 export const findAnnualReport = async (
@@ -51,12 +55,10 @@ export const findAnnualReport = async (
   year: number,
 ): Promise<Result<AnnualReport | undefined, RepositoryError>> => {
   const row = await runD1(() =>
-    db
-      .prepare(
-        `SELECT ${REPORT_COLUMNS} FROM generated_annual_reports WHERE account_id = ? AND year = ?`,
-      )
-      .bind(accountId, year)
-      .first(),
+    d1PrepareTyped(
+      db,
+      sql`SELECT ${REPORT_COLUMNS} FROM generated_annual_reports WHERE account_id = ${accountId} AND year = ${year}`,
+    ).first(),
   );
   if (row.isErr()) {
     return err(row.error);
@@ -76,13 +78,11 @@ export const listPendingAnnualReports = async (
     parseRows(
       ReportRow,
       (
-        await db
-          .prepare(
-            `SELECT ${REPORT_COLUMNS} FROM generated_annual_reports
-             WHERE account_id = ? AND viewed_at IS NULL ORDER BY year`,
-          )
-          .bind(accountId)
-          .all()
+        await d1PrepareTyped(
+          db,
+          sql`SELECT ${REPORT_COLUMNS} FROM generated_annual_reports
+             WHERE account_id = ${accountId} AND viewed_at IS NULL ORDER BY year`,
+        ).all()
       ).results,
     ),
   );
@@ -98,13 +98,12 @@ export const markAnnualReportViewed = async (
   now: Date,
 ): Promise<Result<boolean, RepositoryError>> =>
   runD1(async () => {
-    const result = await db
-      .prepare(
-        `UPDATE generated_annual_reports SET viewed_at = ?3, updated_at = ?3
-         WHERE account_id = ?1 AND year = ?2`,
-      )
-      .bind(accountId, year, now.toISOString())
-      .run();
+    const at = now.toISOString();
+    const result = await d1PrepareTyped(
+      db,
+      sql`UPDATE generated_annual_reports SET viewed_at = ${at}, updated_at = ${at}
+         WHERE account_id = ${accountId} AND year = ${year}`,
+    ).run();
     return result.meta.changes > 0;
   });
 
@@ -117,13 +116,21 @@ export const findAnnualReportGeneration = async (
   year: number,
 ): Promise<Result<AnnualReportGeneration | undefined, RepositoryError>> => {
   const row = await runD1(() =>
-    db
-      .prepare(
-        `SELECT started_at, finished_at FROM annual_report_generations
-         WHERE account_id = ? AND year = ?`,
-      )
-      .bind(accountId, year)
-      .first(),
+    d1PrepareTyped(
+      db,
+      qb
+        .select({
+          started_at: t.annualReportGenerations.startedAt,
+          finished_at: t.annualReportGenerations.finishedAt,
+        })
+        .from(t.annualReportGenerations)
+        .where(
+          and(
+            eq(t.annualReportGenerations.accountId, accountId),
+            eq(t.annualReportGenerations.year, year),
+          ),
+        ),
+    ).first(),
   );
   if (row.isErr()) {
     return err(row.error);
@@ -145,25 +152,25 @@ export const startAnnualReportGeneration = async (
   now: Date,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        `INSERT INTO annual_report_generations (account_id, year, started_at, finished_at)
-         VALUES (?1, ?2, ?3, NULL)
-         ON CONFLICT (account_id, year) DO UPDATE SET started_at = ?3, finished_at = NULL`,
-      )
-      .bind(accountId, year, now.toISOString())
-      .run();
+    const at = now.toISOString();
+    await d1PrepareTyped(
+      db,
+      sql`INSERT INTO annual_report_generations (account_id, year, started_at, finished_at)
+         VALUES (${accountId}, ${year}, ${at}, NULL)
+         ON CONFLICT (account_id, year) DO UPDATE SET started_at = ${at}, finished_at = NULL`,
+    ).run();
   });
 
 /** A status of the account's year (`AnnualReport::Source#report_statuses`). */
-const YEAR_STATUSES = "account_id = ?1 AND created_at >= ?2 AND created_at < ?3";
+const yearStatuses = (accountId: string, start: string, end: string): SQL =>
+  sql`account_id = ${accountId} AND created_at >= ${start} AND created_at < ${end}`;
 /**
  * Whether a status answers another (Mastodon's `reply`): a local parent, a
  * remote one, or a parent no longer held whose author was recorded.
  */
-const IS_REPLY = `(in_reply_to_id IS NOT NULL OR in_reply_to_uri IS NOT NULL
+const IS_REPLY = sql`(in_reply_to_id IS NOT NULL OR in_reply_to_uri IS NOT NULL
   OR in_reply_to_account_id IS NOT NULL OR in_reply_to_actor_uri IS NOT NULL)`;
-const DISTRIBUTABLE = "visibility IN ('public', 'unlisted')";
+const DISTRIBUTABLE = sql`visibility IN ('public', 'unlisted')`;
 
 const EligibleRow = z.object({ distributable: z.number(), tagged: z.number() });
 
@@ -179,15 +186,13 @@ export const annualReportEligible = async (
 ): Promise<Result<boolean, RepositoryError>> => {
   const { start, end } = annualReportYearRange(year);
   const row = await runD1(() =>
-    db
-      .prepare(
-        `SELECT
-           EXISTS (SELECT 1 FROM statuses WHERE ${YEAR_STATUSES} AND ${DISTRIBUTABLE}) AS distributable,
+    d1PrepareTyped(
+      db,
+      sql`SELECT
+           EXISTS (SELECT 1 FROM statuses WHERE ${yearStatuses(accountId, start, end)} AND ${DISTRIBUTABLE}) AS distributable,
            EXISTS (SELECT 1 FROM statuses s JOIN local_status_tags t ON t.status_id = s.id
-                   WHERE s.account_id = ?1 AND s.created_at >= ?2 AND s.created_at < ?3) AS tagged`,
-      )
-      .bind(accountId, start, end)
-      .first(),
+                   WHERE s.account_id = ${accountId} AND s.created_at >= ${start} AND s.created_at < ${end}) AS tagged`,
+    ).first(),
   );
   return row.andThen((value) =>
     parseRow(EligibleRow, value).map((found) => found.distributable === 1 && found.tagged === 1),
@@ -219,44 +224,54 @@ const readAnnualReportData = async (
   const read = await runD1Batch(db, [
     // `Archetype` and `TimeSeries`. A follow counts in the year it was made
     // (accepted, for a request), as Mastodon's `passive_relationships`.
-    db
-      .prepare(
-        `SELECT
+    d1PrepareTyped(
+      db,
+      sql`SELECT
            COUNT(*) AS statuses,
            COALESCE(SUM(kind <> 'LocalReblog'
-             AND (NOT ${IS_REPLY} OR in_reply_to_account_id = ?1)), 0) AS standalone,
+             AND (NOT ${IS_REPLY} OR in_reply_to_account_id = ${accountId})), 0) AS standalone,
            COALESCE(SUM(${IS_REPLY}
-             AND (in_reply_to_actor_uri IS NOT NULL OR in_reply_to_account_id <> ?1)), 0) AS replies,
+             AND (in_reply_to_actor_uri IS NOT NULL OR in_reply_to_account_id <> ${accountId})), 0) AS replies,
            COALESCE(SUM(kind = 'LocalReblog'), 0) AS reblogs,
            COALESCE(SUM(poll_id IS NOT NULL), 0) AS polls,
-           (SELECT COUNT(*) FROM follows WHERE target_account_id = ?1 AND kind = 'Accepted'
-              AND created_at >= ?2 AND created_at < ?3)
-           + (SELECT COUNT(*) FROM remote_follows WHERE target_account_id = ?1
-              AND follow_kind = 'Accepted' AND created_at >= ?2 AND created_at < ?3) AS followers
-         FROM statuses WHERE ${YEAR_STATUSES}`,
-      )
-      .bind(accountId, start, end),
+           (SELECT COUNT(*) FROM follows WHERE target_account_id = ${accountId} AND kind = 'Accepted'
+              AND created_at >= ${start} AND created_at < ${end})
+           + (SELECT COUNT(*) FROM remote_follows WHERE target_account_id = ${accountId}
+              AND follow_kind = 'Accepted' AND created_at >= ${start} AND created_at < ${end}) AS followers
+         FROM statuses WHERE ${yearStatuses(accountId, start, end)}`,
+    ),
     // `TopStatuses`: the most boosted public or unlisted status. Mastodon
     // leaves a tie to the database; the oldest wins here.
-    db
-      .prepare(
-        `SELECT s.id FROM statuses s JOIN status_stats st ON st.status_id = s.id
-         WHERE s.account_id = ?1 AND s.created_at >= ?2 AND s.created_at < ?3
+    d1PrepareTyped(
+      db,
+      sql`SELECT s.id FROM statuses s JOIN status_stats st ON st.status_id = s.id
+         WHERE s.account_id = ${accountId} AND s.created_at >= ${start} AND s.created_at < ${end}
            AND s.${DISTRIBUTABLE}
          ORDER BY st.reblogs_count DESC, s.id LIMIT 1`,
-      )
-      .bind(accountId, start, end),
+    ),
     // `TopHashtags`: the hashtag used most, if used more than once.
-    db
-      .prepare(
-        `SELECT COALESCE(tg.display_name, t.tag) AS name, COUNT(*) AS count
-         FROM statuses s JOIN local_status_tags t ON t.status_id = s.id
-         LEFT JOIN tags tg ON tg.name = t.tag
-         WHERE s.account_id = ?1 AND s.created_at >= ?2 AND s.created_at < ?3
-         GROUP BY COALESCE(tg.display_name, t.tag) HAVING COUNT(*) > 1
-         ORDER BY count DESC, name LIMIT 1`,
-      )
-      .bind(accountId, start, end),
+    d1PrepareTyped(
+      db,
+      qb
+        .select({
+          name: sql`COALESCE(${t.tags.displayName}, ${t.localStatusTags.tag})`.as("name"),
+          count: sql`COUNT(*)`.as("count"),
+        })
+        .from(t.statuses)
+        .innerJoin(t.localStatusTags, eq(t.localStatusTags.statusId, t.statuses.id))
+        .leftJoin(t.tags, eq(t.tags.name, t.localStatusTags.tag))
+        .where(
+          and(
+            eq(t.statuses.accountId, accountId),
+            gte(t.statuses.createdAt, start),
+            lt(t.statuses.createdAt, end),
+          ),
+        )
+        .groupBy(sql`COALESCE(${t.tags.displayName}, ${t.localStatusTags.tag})`)
+        .having(sql`COUNT(*) > 1`)
+        .orderBy(desc(sql`count`), asc(sql`name`))
+        .limit(1),
+    ),
   ]);
   if (read.isErr()) {
     return err(read.error);
@@ -298,12 +313,19 @@ export const generateAnnualReport = async (
     return err(existing.error);
   }
   const at = now.toISOString();
-  const finish = db
-    .prepare(
-      `UPDATE annual_report_generations SET finished_at = ?3
-       WHERE account_id = ?1 AND year = ?2 AND finished_at IS NULL`,
-    )
-    .bind(accountId, year, at);
+  const finish = d1PrepareTyped(
+    db,
+    qb
+      .update(t.annualReportGenerations)
+      .set({ finishedAt: at })
+      .where(
+        and(
+          eq(t.annualReportGenerations.accountId, accountId),
+          eq(t.annualReportGenerations.year, year),
+          isNull(t.annualReportGenerations.finishedAt),
+        ),
+      ),
+  );
   if (existing.value) {
     return (await runD1Batch(db, [finish])).map(() => undefined);
   }
@@ -314,21 +336,12 @@ export const generateAnnualReport = async (
   // The account may be gone by now: the insert then stores nothing, as
   // Mastodon's worker gives up on `RecordNotFound`.
   const stored = await runD1Batch(db, [
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO generated_annual_reports
+    d1PrepareTyped(
+      db,
+      sql`INSERT OR IGNORE INTO ${t.generatedAnnualReports}
            (id, account_id, year, schema_version, data_json, share_key, viewed_at, created_at, updated_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?7 FROM accounts WHERE id = ?2`,
-      )
-      .bind(
-        newEntityId(),
-        accountId,
-        year,
-        ANNUAL_REPORT_SCHEMA_VERSION,
-        JSON.stringify(data.value),
-        newShareKey(),
-        at,
-      ),
+         SELECT ${newEntityId()}, ${accountId}, ${year}, ${ANNUAL_REPORT_SCHEMA_VERSION}, ${JSON.stringify(data.value)}, ${newShareKey()}, NULL, ${at}, ${at} FROM ${t.accounts} WHERE id = ${accountId}`,
+    ),
     finish,
   ]);
   return stored.map(() => undefined);

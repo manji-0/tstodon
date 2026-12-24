@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { plainSql } from "../test/sql-text";
 import { z } from "zod";
 import { StatusId, StatusSearchQuery, StatusTarget } from "@tstodon/domain";
 import { listQuotePage } from "./quote-store";
@@ -34,7 +35,7 @@ const planOf = async (
   });
   await run();
   vi.restoreAllMocks();
-  const first = sent.find(({ sql }) => new RegExp(`FROM ${table}\\b`).test(sql));
+  const first = sent.find(({ sql }) => new RegExp(`FROM ${table}\\b`).test(plainSql(sql)));
   if (first === undefined) {
     throw new Error(`no statement read ${table}`);
   }

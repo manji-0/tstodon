@@ -1,21 +1,12 @@
-import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
-import { TAGGED_COLLECTIONS_SQL } from "./tagged-collection-store";
-
-const details = async (statement: D1PreparedStatement): Promise<string[]> =>
-  z
-    .array(z.object({ detail: z.string() }))
-    .parse((await statement.all()).results)
-    .map((row) => row.detail);
+import { queryPlan } from "../test/query-plan";
+import { taggedCollectionsSql } from "./tagged-collection-store";
 
 describe("the tagged collections read", () => {
   // A page of statuses reads its tags with one statement: a seek per status
   // in each table, whatever the tables hold.
   it("seeks each status's tags by its status id", async () => {
-    const plan = await details(
-      env.DB.prepare(`EXPLAIN QUERY PLAN ${TAGGED_COLLECTIONS_SQL}`).bind('["1"]', '["2"]'),
-    );
+    const plan = await queryPlan(taggedCollectionsSql('["1"]', '["2"]'));
 
     expect(plan).toContainEqual(
       expect.stringMatching(

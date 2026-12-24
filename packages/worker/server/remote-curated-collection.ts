@@ -26,7 +26,7 @@ import {
 import {
   listRemoteActorsDueCollectionSync as listRemoteActorsDueCollectionSyncSql,
   markRemoteActorCollectionsSynced as markRemoteActorCollectionsSyncedSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/remote-actors";
 import { newEntityId } from "./ids";
 import { instanceActorFetchSigner } from "./instance-actor";
 import { queueOutboxJobs } from "./queue-jobs";

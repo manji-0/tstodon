@@ -1,3 +1,7 @@
+import { and, eq, lt, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import {
   type GroupedNotificationEntry,
   type NewNotification,
@@ -17,22 +21,24 @@ import { newEntityId } from "./ids";
 import { nowIso } from "./clock";
 import { newestFirst } from "./id-cursor";
 import { CountedRow, queryTyped, runTyped } from "./typed-sql";
+import { clearNotifications as clearNotificationsSql } from "./db/queries/notification-clear-markers";
 import {
-  clearNotifications as clearNotificationsSql,
-  countUnreadNotifications as countUnreadNotificationsSql,
-  deleteRemoteNotifications as deleteRemoteNotificationsSql,
   dismissNotification as dismissNotificationSql,
   dismissNotificationGroup as dismissNotificationGroupSql,
+} from "./db/queries/notification-dismissals";
+import {
+  listNotifications as listNotificationsSql,
+  listNotificationsAscending as listNotificationsAscendingSql,
+  countUnreadNotifications as countUnreadNotificationsSql,
+  deleteRemoteNotifications as deleteRemoteNotificationsSql,
   findNotificationGroupBucket as findNotificationGroupBucketSql,
   findNotificationById as findNotificationByIdSql,
   findNotificationOwned as findNotificationOwnedSql,
   insertNotification as insertNotificationSql,
-  listNotifications as listNotificationsSql,
-  listNotificationsAscending as listNotificationsAscendingSql,
   pageNotificationGroupsNewer as pageNotificationGroupsNewerSql,
   pageNotificationGroupsOlder as pageNotificationGroupsOlderSql,
   summarizeNotificationGroups as summarizeNotificationGroupsSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/notifications";
 import type { RemoteActorSearchHosts } from "./remote-actor-store";
 
 const PresentRow = z.object({ present: z.number() });
@@ -68,12 +74,19 @@ export const deleteNotificationsBefore = async (
   input: Readonly<{ accountId: string; statusId: string; kind: string; before: string }>,
 ): Promise<Result<void, RepositoryError>> =>
   runD1(async () => {
-    await db
-      .prepare(
-        "DELETE FROM notifications WHERE account_id = ? AND status_id = ? AND kind = ? AND created_at < ?",
-      )
-      .bind(input.accountId, input.statusId, input.kind, input.before)
-      .run();
+    await d1PrepareTyped(
+      db,
+      qb
+        .delete(t.notifications)
+        .where(
+          and(
+            eq(t.notifications.accountId, input.accountId),
+            eq(t.notifications.statusId, input.statusId),
+            eq(t.notifications.kind, input.kind),
+            lt(t.notifications.createdAt, input.before),
+          ),
+        ),
+    ).run();
   });
 
 /**
@@ -93,32 +106,21 @@ export const insertNotificationOnce = async (
 ): Promise<Result<string | undefined, RepositoryError>> => {
   const id = newEntityId();
   return runD1(async () => {
-    const written = await db
-      .prepare(
-        `INSERT INTO notifications
+    const fromActorUri = input.fromActorUri ?? null;
+    const statusId = input.statusId ?? null;
+    const written = await d1PrepareTyped(
+      db,
+      sql`INSERT INTO notifications
            (id, account_id, from_account_id, from_actor_uri, kind, status_id, created_at, target_account_id, group_key)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10
+         SELECT ${id}, ${input.accountId}, ${input.fromAccountId}, ${fromActorUri}, ${input.kind}, ${statusId}, ${nowIso()}, ${input.targetAccountId ?? null}, ${groupKey ?? null}
          WHERE NOT EXISTS (
            SELECT 1 FROM notifications
-           WHERE account_id = ?2 AND status_id = ?6 AND kind = ?5 AND from_account_id = ?3
-             AND from_actor_uri IS ?4 AND created_at >= ?9
+           WHERE account_id = ${input.accountId} AND status_id = ${statusId} AND kind = ${input.kind} AND from_account_id = ${input.fromAccountId}
+             AND from_actor_uri IS ${fromActorUri} AND created_at >= ${since}
          )
            -- A recipient deleted since it was picked (a queued job's) is notified of nothing.
-           AND EXISTS (SELECT 1 FROM accounts WHERE id = ?2)`,
-      )
-      .bind(
-        id,
-        input.accountId,
-        input.fromAccountId,
-        input.fromActorUri ?? null,
-        input.kind,
-        input.statusId ?? null,
-        nowIso(),
-        input.targetAccountId ?? null,
-        since,
-        groupKey ?? null,
-      )
-      .run();
+           AND EXISTS (SELECT 1 FROM accounts WHERE id = ${input.accountId})`,
+    ).run();
     return (written.meta.changes ?? 0) > 0 ? id : undefined;
   });
 };

@@ -1,22 +1,27 @@
+import { and, desc, eq, gte } from "drizzle-orm";
+import { literal, qb } from "./db/builder";
+import * as t from "./db/schema";
 import { z } from "zod";
 import { extractHashtags, InstanceLimits, normalizeHashtag } from "@tstodon/core";
 import { err, ok, type Result } from "neverthrow";
 import { nowIso } from "./clock";
 import { parseRows, runD1, runD1Batch, type RepositoryError } from "./d1";
 import {
-  countAccountTagUses as countAccountTagUsesSql,
   countFeaturedTags as countFeaturedTagsSql,
   featureTag as featureTagSql,
-  followTag as followTagSql,
   isTagFeatured as isTagFeaturedSql,
-  isTagFollowed as isTagFollowedSql,
   listFeaturedTags as listFeaturedTagsSql,
+  unfeatureTag as unfeatureTagSql,
+} from "./db/queries/featured-tags";
+import {
+  followTag as followTagSql,
+  isTagFollowed as isTagFollowedSql,
   listFollowedTags as listFollowedTagsSql,
   pageFollowedTags as pageFollowedTagsSql,
-  searchTags as searchTagsSql,
-  unfeatureTag as unfeatureTagSql,
   unfollowTag as unfollowTagSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/followed-tags";
+import { countAccountTagUses as countAccountTagUsesSql } from "./db/queries/local-status-tags";
+import { searchTags as searchTagsSql } from "./db/queries/tags";
 import { hashtagUses, recordTagNames } from "./hashtags";
 import type { MaxIdCursor } from "./id-cursor";
 import { d1PrepareTyped, queryTyped } from "./typed-sql";
@@ -195,14 +200,25 @@ export const tagDailyHistories = async (
       return new Map<string, TagHistoryEntry[]>();
     }
     const since = new Date(Date.now() - TAG_HISTORY_DAYS * SECONDS_PER_DAY * 1000).toISOString();
-    const { results } = await db
-      .prepare(
-        `SELECT content_text, created_at, account_id FROM statuses
-         WHERE kind = 'LocalNote' AND visibility = 'public' AND created_at >= ?
-         ORDER BY id DESC LIMIT 1000`,
-      )
-      .bind(since)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          content_text: t.statuses.contentText,
+          created_at: t.statuses.createdAt,
+          account_id: t.statuses.accountId,
+        })
+        .from(t.statuses)
+        .where(
+          and(
+            eq(t.statuses.kind, literal("LocalNote")),
+            eq(t.statuses.visibility, literal("public")),
+            gte(t.statuses.createdAt, since),
+          ),
+        )
+        .orderBy(desc(t.statuses.id))
+        .limit(1000),
+    ).all();
     // Keyed by tag, then by UTC day (epoch seconds).
     const uses = new Map<string, Map<string, number>>();
     const accounts = new Map<string, Map<string, Set<string>>>();
@@ -270,14 +286,21 @@ export const featuredTagSuggestions = async (
   }
   const featuredSet = new Set(featured.value);
   const used = await runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT content_text FROM statuses
-         WHERE account_id = ? AND kind = 'LocalNote' AND visibility = 'public'
-         ORDER BY id DESC LIMIT 200`,
-      )
-      .bind(accountId)
-      .all();
+    const { results } = await d1PrepareTyped(
+      db,
+      qb
+        .select({ content_text: t.statuses.contentText })
+        .from(t.statuses)
+        .where(
+          and(
+            eq(t.statuses.accountId, accountId),
+            eq(t.statuses.kind, literal("LocalNote")),
+            eq(t.statuses.visibility, literal("public")),
+          ),
+        )
+        .orderBy(desc(t.statuses.id))
+        .limit(200),
+    ).all();
     const counts = hashtagUses(parseRows(ContentTextRow, results).map((row) => row.content_text));
     return [...counts.entries()]
       .toSorted((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))

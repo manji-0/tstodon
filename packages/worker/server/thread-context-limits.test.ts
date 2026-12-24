@@ -3,7 +3,7 @@ import { schemaResult } from "@tstodon/core";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import { remoteActor, type Remote } from "../test/remote-actor-fixture";
-import { listThreadDescendantIds } from "./generated/prisma/sql";
+import { listThreadDescendantIds } from "./db/queries/statuses";
 import { parseInstanceIdentity } from "./runtime-config";
 import { queryTyped } from "./typed-sql";
 import { InstanceIdentity } from "@tstodon/domain";

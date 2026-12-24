@@ -5,15 +5,18 @@ import type {
   StatusSearchQuery,
   StatusSearchScope,
 } from "@tstodon/domain";
+import { type SQL, sql } from "drizzle-orm";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 import { findAccountByUsername } from "./account-store";
-import { SUPPRESSED_ACCOUNT_IDS_SQL, SUPPRESSED_ACTOR_URIS_SQL } from "./block-mute-store";
+import { suppressedAccountIds, suppressedActorUris } from "./block-mute-store";
 import { nowIso } from "./clock";
+import { compileStatement } from "./db/builder";
 import { D1_MAX_BOUND_PARAMETERS, parseRows, type RepositoryError, runD1 } from "./d1";
 import { domainRestrictedActorSql, domainSuspendedActorSql } from "./domain-hidden-actors";
 import { findRemoteActorByHandle } from "./remote-actor-store";
-import { SILENCED_UNFOLLOWED_OR_SUSPENDED_SQL } from "./status-timeline-store";
+import { silencedUnfollowedOrSuspendedSql } from "./status-timeline-store";
+import { d1PrepareTyped } from "./typed-sql";
 
 /**
  * The CJK characters the index sets apart (`status_search_rows` in migration
@@ -130,48 +133,46 @@ const resolveAuthor = async (
   );
 };
 
-type Fragment = Readonly<{ sql: string; binds: ReadonlyArray<string> }>;
-
 /** `searchable_properties`, for the local row (`statuses`) or the remote one (`r`). */
-const PROPERTY_SQL: ReadonlyMap<string, Readonly<{ local: string; remote: string }>> = new Map(
+const PROPERTY_SQL: ReadonlyMap<string, Readonly<{ local: SQL; remote: SQL }>> = new Map(
   Object.entries({
     image: {
-      local: `EXISTS (SELECT 1 FROM media_attachments m WHERE m.status_id = statuses.id
+      local: sql`EXISTS (SELECT 1 FROM media_attachments m WHERE m.status_id = statuses.id
       AND m.content_type LIKE 'image/%' AND m.content_type <> 'image/gif')`,
-      remote: `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(r.media_json) THEN r.media_json ELSE '[]' END) a
+      remote: sql`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(r.media_json) THEN r.media_json ELSE '[]' END) a
       WHERE json_extract(a.value, '$.mediaType') LIKE 'image/%'
         AND json_extract(a.value, '$.mediaType') <> 'image/gif')`,
     },
     video: {
-      local: `EXISTS (SELECT 1 FROM media_attachments m WHERE m.status_id = statuses.id
+      local: sql`EXISTS (SELECT 1 FROM media_attachments m WHERE m.status_id = statuses.id
       AND m.content_type LIKE 'video/%')`,
-      remote: `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(r.media_json) THEN r.media_json ELSE '[]' END) a
+      remote: sql`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(r.media_json) THEN r.media_json ELSE '[]' END) a
       WHERE json_extract(a.value, '$.mediaType') LIKE 'video/%')`,
     },
     audio: {
-      local: `EXISTS (SELECT 1 FROM media_attachments m WHERE m.status_id = statuses.id
+      local: sql`EXISTS (SELECT 1 FROM media_attachments m WHERE m.status_id = statuses.id
       AND m.content_type LIKE 'audio/%')`,
-      remote: `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(r.media_json) THEN r.media_json ELSE '[]' END) a
+      remote: sql`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(r.media_json) THEN r.media_json ELSE '[]' END) a
       WHERE json_extract(a.value, '$.mediaType') LIKE 'audio/%')`,
     },
     media: {
-      local: "EXISTS (SELECT 1 FROM media_attachments m WHERE m.status_id = statuses.id)",
-      remote: "r.media_json NOT IN ('[]', '')",
+      local: sql`EXISTS (SELECT 1 FROM media_attachments m WHERE m.status_id = statuses.id)`,
+      remote: sql`r.media_json NOT IN ('[]', '')`,
     },
-    poll: { local: "statuses.poll_id IS NOT NULL", remote: "r.poll_json IS NOT NULL" },
-    link: { local: "statuses.card_json IS NOT NULL", remote: "r.card_json IS NOT NULL" },
+    poll: { local: sql`statuses.poll_id IS NOT NULL`, remote: sql`r.poll_json IS NOT NULL` },
+    link: { local: sql`statuses.card_json IS NOT NULL`, remote: sql`r.card_json IS NOT NULL` },
     embed: {
-      local: `json_valid(statuses.card_json) AND json_extract(statuses.card_json, '$.type') = 'video'`,
-      remote: `json_valid(r.card_json) AND json_extract(r.card_json, '$.type') = 'video'`,
+      local: sql`json_valid(statuses.card_json) AND json_extract(statuses.card_json, '$.type') = 'video'`,
+      remote: sql`json_valid(r.card_json) AND json_extract(r.card_json, '$.type') = 'video'`,
     },
-    sensitive: { local: "statuses.sensitive = 1", remote: "r.sensitive = 1" },
+    sensitive: { local: sql`statuses.sensitive = 1`, remote: sql`r.sensitive = 1` },
     reply: {
-      local: "statuses.in_reply_to_id IS NOT NULL OR statuses.in_reply_to_uri IS NOT NULL",
-      remote: "r.in_reply_to_uri IS NOT NULL",
+      local: sql`statuses.in_reply_to_id IS NOT NULL OR statuses.in_reply_to_uri IS NOT NULL`,
+      remote: sql`r.in_reply_to_uri IS NOT NULL`,
     },
     quote: {
-      local: "EXISTS (SELECT 1 FROM status_quotes q WHERE q.status_id = statuses.id)",
-      remote: "EXISTS (SELECT 1 FROM status_quotes q WHERE q.remote_status_id = r.id)",
+      local: sql`EXISTS (SELECT 1 FROM status_quotes q WHERE q.status_id = statuses.id)`,
+      remote: sql`EXISTS (SELECT 1 FROM status_quotes q WHERE q.remote_status_id = r.id)`,
     },
   }),
 );
@@ -185,66 +186,53 @@ const firstIdAt = (ms: number): string =>
     BigInt(Math.min(MAX_ID_MS, Math.max(0, Math.trunc(Number.isFinite(ms) ? ms : 0)))) << 16n
   ).toString();
 
-const rangeSql = (range: InstantRange): Fragment => {
-  const parts: string[] = [];
-  const binds: string[] = [];
+const rangeSql = (range: InstantRange): SQL => {
+  const parts: SQL[] = [];
   if (range.from !== undefined) {
-    parts.push("status_search.rowid >= CAST(? AS INTEGER)");
-    binds.push(firstIdAt(range.from));
+    parts.push(sql`status_search.rowid >= CAST(${firstIdAt(range.from)} AS INTEGER)`);
   }
   if (range.until !== undefined) {
-    parts.push("status_search.rowid < CAST(? AS INTEGER)");
-    binds.push(firstIdAt(range.until));
+    parts.push(sql`status_search.rowid < CAST(${firstIdAt(range.until)} AS INTEGER)`);
   }
-  return { sql: parts.length === 0 ? "1" : parts.join(" AND "), binds };
+  return parts.length === 0 ? sql`1` : sql.join(parts, sql` AND `);
 };
 
 /**
  * `from:` as SQL. The unary `+` keeps the planner reading the note by its id
  * (the index's order) rather than walking the author's notes for each match.
  */
-const authorSql = (author: SearchAuthor): Fragment => {
+const authorSql = (author: SearchAuthor): SQL => {
   switch (author.kind) {
     case "Local":
-      return {
-        sql: "(d.status_id IS NOT NULL AND +statuses.account_id = ?)",
-        binds: [author.accountId],
-      };
+      return sql`(d.status_id IS NOT NULL AND +statuses.account_id = ${author.accountId})`;
     case "Remote":
-      return {
-        sql: "(d.remote_status_id IS NOT NULL AND +r.actor_uri = ?)",
-        binds: [author.actorUri],
-      };
+      return sql`(d.remote_status_id IS NOT NULL AND +r.actor_uri = ${author.actorUri})`;
     case "Unknown":
-      return { sql: "0", binds: [] };
+      return sql`0`;
   }
 };
 
-const negatable = (negated: boolean, fragment: Fragment): Fragment =>
-  negated ? { sql: `NOT (${fragment.sql})`, binds: fragment.binds } : fragment;
+const negatable = (negated: boolean, fragment: SQL): SQL =>
+  negated ? sql`NOT (${fragment})` : fragment;
 
 /** A filter clause (`has:`, `is:`, `language:`, `from:`, a date) as SQL over the joined rows. */
 const filterSql = (
   clause: StatusSearchClause,
   authors: ReadonlyMap<StatusSearchClause, SearchAuthor>,
-): Fragment | undefined => {
+): SQL | undefined => {
   switch (clause.kind) {
     case "Property": {
       // An unknown property is no value a note has: it matches none, as Mastodon's term filter.
       const property = PROPERTY_SQL.get(clause.property);
-      return negatable(clause.negated, {
-        sql:
-          property === undefined
-            ? "0"
-            : `COALESCE(CASE WHEN d.status_id IS NOT NULL THEN (${property.local}) ELSE (${property.remote}) END, 0)`,
-        binds: [],
-      });
+      return negatable(
+        clause.negated,
+        property === undefined
+          ? sql`0`
+          : sql`COALESCE(CASE WHEN d.status_id IS NOT NULL THEN (${property.local}) ELSE (${property.remote}) END, 0)`,
+      );
     }
     case "Language":
-      return {
-        sql: `(CASE WHEN d.status_id IS NOT NULL THEN statuses.language ELSE r.language END) ${clause.negated ? "IS NOT" : "IS"} ?`,
-        binds: [clause.code],
-      };
+      return sql`(CASE WHEN d.status_id IS NOT NULL THEN statuses.language ELSE r.language END) ${clause.negated ? sql`IS NOT` : sql`IS`} ${clause.code}`;
     case "From":
       return negatable(clause.negated, authorSql(authors.get(clause) ?? { kind: "Unknown" }));
     case "Created":
@@ -260,20 +248,19 @@ const filterSql = (
  * followers-only one of an account it follows, a direct or limited one that
  * mentions it), by an author it neither blocks nor mutes nor is blocked by,
  * not suspended, and silenced only when it follows the author.
- * Bind order: viewer ×2, suppressed ×4, viewer ×3.
  */
-const LOCAL_SHOWN_SQL = `(
-  1 ${SILENCED_UNFOLLOWED_OR_SUSPENDED_SQL}
-  AND statuses.account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
+const localShownSql = (viewerId: string, now: string): SQL => sql`(
+  1 ${silencedUnfollowedOrSuspendedSql(viewerId)}
+  AND statuses.account_id NOT IN ${suppressedAccountIds(viewerId, now)}
   AND (
     statuses.visibility IN ('public', 'unlisted')
-    OR statuses.account_id = ?
+    OR statuses.account_id = ${viewerId}
     OR (statuses.visibility = 'private' AND EXISTS (
-      SELECT 1 FROM follows f WHERE f.follower_account_id = ?
+      SELECT 1 FROM follows f WHERE f.follower_account_id = ${viewerId}
         AND f.target_account_id = statuses.account_id AND f.kind = 'Accepted'
     ))
     OR (statuses.visibility IN ('direct', 'limited') AND EXISTS (
-      SELECT 1 FROM status_mentions m WHERE m.status_id = statuses.id AND m.account_id = ?
+      SELECT 1 FROM status_mentions m WHERE m.status_id = statuses.id AND m.account_id = ${viewerId}
     ))
   )
 )`;
@@ -283,26 +270,26 @@ const LOCAL_SHOWN_SQL = `(
  * of an actor the viewer follows, a direct or limited one that mentions it;
  * not by an actor it blocks or mutes or that blocks it, nor on a domain it
  * blocks or the instance suspends, and silenced only when it follows the
- * actor. Bind order: viewer, viewer, suppressed ×4, viewer, viewer, viewer.
+ * actor.
  */
-const REMOTE_SHOWN_SQL = `(
+const remoteShownSql = (viewerId: string, now: string): SQL => sql`(
   (
     r.visibility IN ('public', 'unlisted')
     OR (r.visibility = 'private' AND EXISTS (
       SELECT 1 FROM outbound_follows o
-      WHERE o.account_id = ? AND o.actor_uri = r.actor_uri AND o.state = 'Accepted'
+      WHERE o.account_id = ${viewerId} AND o.actor_uri = r.actor_uri AND o.state = 'Accepted'
     ))
     OR (r.visibility IN ('direct', 'limited') AND EXISTS (
-      SELECT 1 FROM remote_status_mentions m WHERE m.status_id = r.id AND m.account_id = ?
+      SELECT 1 FROM remote_status_mentions m WHERE m.status_id = r.id AND m.account_id = ${viewerId}
     ))
   )
-  AND r.actor_uri NOT IN ${SUPPRESSED_ACTOR_URIS_SQL}
-  AND NOT ${domainSuspendedActorSql("r.actor_uri")}
+  AND r.actor_uri NOT IN ${suppressedActorUris(viewerId, now)}
+  AND NOT ${domainSuspendedActorSql(sql`r.actor_uri`, viewerId)}
   AND (
-    NOT ${domainRestrictedActorSql("r.actor_uri")}
+    NOT ${domainRestrictedActorSql(sql`r.actor_uri`, viewerId)}
     OR EXISTS (
       SELECT 1 FROM outbound_follows o
-      WHERE o.account_id = ? AND o.actor_uri = r.actor_uri AND o.state = 'Accepted'
+      WHERE o.account_id = ${viewerId} AND o.actor_uri = r.actor_uri AND o.state = 'Accepted'
     )
   )
 )`;
@@ -312,7 +299,7 @@ const REMOTE_SHOWN_SQL = `(
  * stands now. The index's `p` follows a change of the flag a page at a time
  * (`reindexStaleAuthors`), so a match through `p` is checked here.
  */
-const PUBLIC_NOW_SQL = `(CASE WHEN d.status_id IS NOT NULL THEN
+const PUBLIC_NOW_SQL = sql`(CASE WHEN d.status_id IS NOT NULL THEN
   statuses.visibility = 'public' AND COALESCE(
     (SELECT p.indexable FROM account_profiles p WHERE p.account_id = statuses.account_id), 1
   ) <> 0
@@ -325,38 +312,35 @@ END)`;
 
 /**
  * Whether a note is in the viewer's library (`searchable_by`), which the
- * index's triggers keep in step. Binds the viewer 11 times.
+ * index's triggers keep in step.
  */
-const LIBRARY_SQL = `(CASE WHEN d.status_id IS NOT NULL THEN
-  statuses.account_id = ?
+const librarySql = (viewerId: string): SQL => sql`(CASE WHEN d.status_id IS NOT NULL THEN
+  statuses.account_id = ${viewerId}
   OR EXISTS (SELECT 1 FROM status_mentions m
-    WHERE m.status_id = statuses.id AND m.account_id = ? AND m.silent = 0)
-  OR EXISTS (SELECT 1 FROM favourites f WHERE f.account_id = ? AND f.local_status_id = statuses.id)
-  OR EXISTS (SELECT 1 FROM statuses b WHERE b.account_id = ? AND b.reblog_of_id = statuses.id)
-  OR EXISTS (SELECT 1 FROM bookmarks k WHERE k.account_id = ? AND k.local_status_id = statuses.id)
+    WHERE m.status_id = statuses.id AND m.account_id = ${viewerId} AND m.silent = 0)
+  OR EXISTS (SELECT 1 FROM favourites f WHERE f.account_id = ${viewerId} AND f.local_status_id = statuses.id)
+  OR EXISTS (SELECT 1 FROM statuses b WHERE b.account_id = ${viewerId} AND b.reblog_of_id = statuses.id)
+  OR EXISTS (SELECT 1 FROM bookmarks k WHERE k.account_id = ${viewerId} AND k.local_status_id = statuses.id)
   OR EXISTS (SELECT 1 FROM polls p JOIN poll_votes v ON v.poll_id = p.id
-    WHERE p.status_id = statuses.id AND v.account_id = ?)
+    WHERE p.status_id = statuses.id AND v.account_id = ${viewerId})
 ELSE
   EXISTS (SELECT 1 FROM remote_status_mentions m
-    WHERE m.status_id = r.id AND m.account_id = ? AND m.silent = 0)
-  OR EXISTS (SELECT 1 FROM favourites f WHERE f.account_id = ? AND f.remote_status_id = r.id)
-  OR EXISTS (SELECT 1 FROM statuses b WHERE b.account_id = ? AND b.reblog_of_remote_id = r.id)
-  OR EXISTS (SELECT 1 FROM bookmarks k WHERE k.account_id = ? AND k.remote_status_id = r.id)
-  OR EXISTS (SELECT 1 FROM remote_poll_own_votes v WHERE v.status_id = r.id AND v.account_id = ?)
+    WHERE m.status_id = r.id AND m.account_id = ${viewerId} AND m.silent = 0)
+  OR EXISTS (SELECT 1 FROM favourites f WHERE f.account_id = ${viewerId} AND f.remote_status_id = r.id)
+  OR EXISTS (SELECT 1 FROM statuses b WHERE b.account_id = ${viewerId} AND b.reblog_of_remote_id = r.id)
+  OR EXISTS (SELECT 1 FROM bookmarks k WHERE k.account_id = ${viewerId} AND k.remote_status_id = r.id)
+  OR EXISTS (SELECT 1 FROM remote_poll_own_votes v WHERE v.status_id = r.id AND v.account_id = ${viewerId})
 END)`;
 
 /** What the scope keeps of the index's matches, as the flags stand now. */
-const scopeSql = (scope: StatusSearchScope, viewerId: string): Fragment => {
+const scopeSql = (scope: StatusSearchScope, viewerId: string): SQL => {
   switch (scope) {
     case "All":
-      return {
-        sql: `(${PUBLIC_NOW_SQL} OR ${LIBRARY_SQL})`,
-        binds: Array.from({ length: 11 }, () => viewerId),
-      };
+      return sql`(${PUBLIC_NOW_SQL} OR ${librarySql(viewerId)})`;
     case "Public":
-      return { sql: PUBLIC_NOW_SQL, binds: [] };
+      return PUBLIC_NOW_SQL;
     case "Library":
-      return { sql: "1", binds: [] };
+      return sql`1`;
   }
 };
 
@@ -410,7 +394,10 @@ export const searchStatusIds = async (
     0,
   );
   const scope = scopeSql(query.scope, viewerId);
-  if (OWN_BINDS + scope.binds.length + filterBindsAtMost > D1_MAX_BOUND_PARAMETERS) {
+  if (
+    OWN_BINDS + compileStatement(scope).params.length + filterBindsAtMost >
+    D1_MAX_BOUND_PARAMETERS
+  ) {
     return ok([]);
   }
   // Each account named once is looked up once.
@@ -430,40 +417,26 @@ export const searchStatusIds = async (
     }
   }
   const filters = query.clauses.flatMap((clause) => filterSql(clause, authors) ?? []);
-  const filterBinds = filters.flatMap((filter) => filter.binds);
   const now = nowIso();
   return runD1(async () => {
-    const { results } = await db
-      .prepare(
-        `SELECT d.status_id, d.remote_status_id
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT d.status_id, d.remote_status_id
          FROM status_search
          CROSS JOIN status_search_documents d ON d.id = status_search.rowid
          LEFT JOIN statuses ON statuses.id = d.status_id
          LEFT JOIN remote_statuses r ON r.id = d.remote_status_id
-         WHERE status_search MATCH ?
-           AND (d.status_id IS NULL OR ${LOCAL_SHOWN_SQL})
-           AND (d.remote_status_id IS NULL OR ${REMOTE_SHOWN_SQL})
-           AND ${scope.sql}
-           ${filters.map((filter) => `AND ${filter.sql}`).join("\n           ")}
+         WHERE status_search MATCH ${match}
+           AND (d.status_id IS NULL OR ${localShownSql(viewerId, now)})
+           AND (d.remote_status_id IS NULL OR ${remoteShownSql(viewerId, now)})
+           AND ${scope}
+           ${sql.join(
+             filters.map((filter) => sql`AND ${filter}`),
+             sql`\n           `,
+           )}
          ORDER BY status_search.rowid DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .bind(
-        match,
-        ...[viewerId, viewerId],
-        ...[viewerId, viewerId, viewerId, now],
-        ...[viewerId, viewerId, viewerId],
-        ...[viewerId, viewerId],
-        ...[viewerId, viewerId, viewerId, now],
-        viewerId,
-        viewerId,
-        viewerId,
-        ...scope.binds,
-        ...filterBinds,
-        limit,
-        offset,
-      )
-      .all();
+         LIMIT ${limit} OFFSET ${offset}`,
+    ).all();
     return parseRows(IdRow, results).flatMap((row) => row.status_id ?? row.remote_status_id ?? []);
   });
 };

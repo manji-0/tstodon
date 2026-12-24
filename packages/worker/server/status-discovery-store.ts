@@ -1,8 +1,13 @@
+import { desc, type SQL, sql } from "drizzle-orm";
+import { qb } from "./db/builder";
+import * as t from "./db/schema";
+import { d1PrepareTyped } from "./typed-sql";
 import type { LocalStatus as LocalStatusValue } from "@tstodon/domain";
 import type { Result } from "neverthrow";
 import { z } from "zod";
+import { nowIso } from "./clock";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
-import { SUPPRESSED_ACCOUNT_IDS_SQL } from "./block-mute-store";
+import { suppressedAccountIds } from "./block-mute-store";
 import { hashtagUses } from "./hashtags";
 import { hydrateStatusRows, STATUS_PAGE_SELECT, statusSelect } from "./status-store";
 import {
@@ -10,7 +15,6 @@ import {
   MODERATED_ACCOUNTS_SQL,
   SEARCHABLE_ACCOUNTS_SQL,
   type StatusCursor,
-  suppressedBinds,
   WITH_MEDIA_SQL,
 } from "./status-timeline-store";
 
@@ -58,34 +62,33 @@ export const listTagStatuses = async (
     // Walk the tag index, newest first, and look each status up: driving from
     // `statuses` read the whole table whenever a tag had fewer posts than the
     // page (every row read is billed).
-    const { where, order, binds } = cursorFragment(cursor, "tag_index.status_id");
-    const tagged =
-      "EXISTS (SELECT 1 FROM local_status_tags t WHERE t.status_id = statuses.id AND t.tag = ?)";
+    const { where, order } = cursorFragment(cursor, sql`tag_index.status_id`);
+    const tagged = (value: string): SQL =>
+      sql`EXISTS (SELECT 1 FROM local_status_tags t WHERE t.status_id = statuses.id AND t.tag = ${value})`;
+    const anyTags = sql.join(
+      filters.any.map((value) => sql`${value}`),
+      sql`, `,
+    );
     const any =
       filters.any.length === 0
-        ? ""
-        : ` AND EXISTS (SELECT 1 FROM local_status_tags t WHERE t.status_id = statuses.id AND t.tag IN (${filters.any.map(() => "?").join(", ")}))`;
-    const all = filters.all.map(() => ` AND ${tagged}`).join("");
-    const none = filters.none.map(() => ` AND NOT ${tagged}`).join("");
-    const onlyMedia = filters.onlyMedia ? ` ${WITH_MEDIA_SQL}` : "";
-    const sql = `SELECT ${STATUS_PAGE_SELECT} FROM local_status_tags tag_index
+        ? sql``
+        : sql` AND EXISTS (SELECT 1 FROM local_status_tags t WHERE t.status_id = statuses.id AND t.tag IN (${anyTags}))`;
+    const all = sql.join(
+      filters.all.map((value) => sql` AND ${tagged(value)}`),
+      sql``,
+    );
+    const none = sql.join(
+      filters.none.map((value) => sql` AND NOT ${tagged(value)}`),
+      sql``,
+    );
+    const onlyMedia = filters.onlyMedia ? sql` ${WITH_MEDIA_SQL}` : sql``;
+    const statement = sql`SELECT ${STATUS_PAGE_SELECT} FROM local_status_tags tag_index
          CROSS JOIN statuses ON statuses.id = tag_index.status_id
-         WHERE tag_index.tag = ? AND kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL}
-           AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
+         WHERE tag_index.tag = ${tag} AND kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL}
+           AND account_id NOT IN ${suppressedAccountIds(viewerId ?? "", nowIso())}
            ${any}${all}${none}${onlyMedia}
-         ${where} ${order} LIMIT ?`;
-    const { results } = await db
-      .prepare(sql)
-      .bind(
-        tag,
-        ...suppressedBinds(viewerId),
-        ...filters.any,
-        ...filters.all,
-        ...filters.none,
-        ...binds,
-        limit,
-      )
-      .all();
+         ${where} ${order} LIMIT ${limit}`;
+    const { results } = await d1PrepareTyped(db, statement).all();
     return hydrateStatusRows(db, results ?? []);
   });
 
@@ -98,16 +101,14 @@ export const listLinkStatuses = async (
   cursor: StatusCursor = {},
 ): Promise<Result<LocalStatusValue[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order, binds } = cursorFragment(cursor);
-    const { results } = await db
-      .prepare(
-        `SELECT ${STATUS_PAGE_SELECT} FROM statuses
-         WHERE card_url = ? AND kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL}
-         AND account_id NOT IN ${SUPPRESSED_ACCOUNT_IDS_SQL}
-         ${where} ${order} LIMIT ?`,
-      )
-      .bind(url, ...suppressedBinds(viewerId), ...binds, limit)
-      .all();
+    const { where, order } = cursorFragment(cursor);
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${STATUS_PAGE_SELECT} FROM statuses
+         WHERE card_url = ${url} AND kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL}
+         AND account_id NOT IN ${suppressedAccountIds(viewerId ?? "", nowIso())}
+         ${where} ${order} LIMIT ${limit}`,
+    ).all();
     return hydrateStatusRows(db, results ?? []);
   });
 
@@ -122,14 +123,12 @@ export const listTrendingTags = async (
 ): Promise<Result<ReadonlyArray<{ name: string; uses: number }>, RepositoryError>> =>
   runD1(async () => {
     const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-    const { results } = await db
-      .prepare(
-        `SELECT content_text FROM statuses
-         WHERE kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL} ${SEARCHABLE_ACCOUNTS_SQL} AND created_at >= ?
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT content_text FROM statuses
+         WHERE kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL} ${SEARCHABLE_ACCOUNTS_SQL} AND created_at >= ${since}
          ORDER BY id DESC LIMIT 500`,
-      )
-      .bind(since)
-      .all();
+    ).all();
     const counts = hashtagUses(parseRows(ContentTextRow, results).map((row) => row.content_text));
     const offset = options.offset ?? 0;
     return [...counts.entries()]
@@ -146,19 +145,20 @@ export const listTrendingStatuses = async (
 ): Promise<Result<LocalStatusValue[], RepositoryError>> =>
   runD1(async () => {
     const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-    const { results } = await db
-      .prepare(
-        `SELECT ${statusSelect},
+    const rejected = options.includeRejected
+      ? sql``
+      : sql`AND statuses.id NOT IN (SELECT target FROM trend_reviews WHERE kind = 'Status' AND state = 'Rejected')`;
+    const { results } = await d1PrepareTyped(
+      db,
+      sql`SELECT ${statusSelect},
             (SELECT COUNT(*) FROM favourites f WHERE f.local_status_id = statuses.id) AS favourite_count,
             (SELECT COUNT(*) FROM statuses r WHERE r.reblog_of_id = statuses.id) AS reblog_count
          FROM statuses
-         WHERE kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL} ${SEARCHABLE_ACCOUNTS_SQL} AND created_at >= ?
-           ${options.includeRejected ? "" : "AND statuses.id NOT IN (SELECT target FROM trend_reviews WHERE kind = 'Status' AND state = 'Rejected')"}
+         WHERE kind = 'LocalNote' AND visibility = 'public' ${MODERATED_ACCOUNTS_SQL} ${SEARCHABLE_ACCOUNTS_SQL} AND created_at >= ${since}
+           ${rejected}
          ORDER BY (favourite_count + reblog_count) DESC, id DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .bind(since, limit, options.offset ?? 0)
-      .all();
+         LIMIT ${limit} OFFSET ${options.offset ?? 0}`,
+    ).all();
     return hydrateStatusRows(db, results ?? []);
   });
 
@@ -170,26 +170,34 @@ export const listWeeklyStatusActivity = async (
   Result<ReadonlyArray<{ week: string; statuses: number; registrations: number }>, RepositoryError>
 > =>
   runD1(async () => {
-    const { results: statusRows } = await db
-      .prepare(
-        `SELECT strftime('%s', date(created_at, '-6 days', 'weekday 1')) AS week, COUNT(*) AS statuses
-         FROM statuses
-         WHERE created_at >= datetime('now', ?)
-         GROUP BY week
-         ORDER BY week DESC
-         LIMIT ?`,
-      )
-      .bind(`-${weeks * 7} days`, weeks)
-      .all();
-    const { results: registrationRows } = await db
-      .prepare(
-        `SELECT strftime('%s', date(created_at, '-6 days', 'weekday 1')) AS week, COUNT(*) AS registrations
-         FROM accounts
-         WHERE created_at >= datetime('now', ?)
-         GROUP BY week`,
-      )
-      .bind(`-${weeks * 7} days`)
-      .all();
+    const { results: statusRows } = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          week: sql`strftime('%s', date(${t.statuses.createdAt}, '-6 days', 'weekday 1'))`.as(
+            "week",
+          ),
+          statuses: sql`COUNT(*)`.as("statuses"),
+        })
+        .from(t.statuses)
+        .where(sql`${t.statuses.createdAt} >= datetime('now', ${`-${weeks * 7} days`})`)
+        .groupBy(sql`week`)
+        .orderBy(desc(sql`week`))
+        .limit(weeks),
+    ).all();
+    const { results: registrationRows } = await d1PrepareTyped(
+      db,
+      qb
+        .select({
+          week: sql`strftime('%s', date(${t.accounts.createdAt}, '-6 days', 'weekday 1'))`.as(
+            "week",
+          ),
+          registrations: sql`COUNT(*)`.as("registrations"),
+        })
+        .from(t.accounts)
+        .where(sql`${t.accounts.createdAt} >= datetime('now', ${`-${weeks * 7} days`})`)
+        .groupBy(sql`week`),
+    ).all();
     const registrations = new Map(
       parseRows(RegistrationWeekRow, registrationRows).map((row) => [
         row.week,

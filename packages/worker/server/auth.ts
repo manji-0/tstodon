@@ -10,7 +10,7 @@ import { LocalAccountModerationColumns } from "./account-moderation-store";
 import { recordAccountActivity } from "./account-activity";
 import { accountFromRow, AccountRowSchema } from "./account-store";
 import { parseRow, runD1, type RepositoryError } from "./d1";
-import { findAccessTokenAccount } from "./generated/prisma/sql";
+import { findAccessTokenAccount } from "./db/queries/oauth-access-tokens";
 import { requiredScope, scopeAllows } from "./oauth-scope";
 import { sha256Hex } from "./oauth-store";
 import { queryTyped } from "./typed-sql";

@@ -10,7 +10,7 @@ import {
   listPinnedStatuses as listPinnedStatusesSql,
   pinStatus as pinStatusSql,
   unpinStatus as unpinStatusSql,
-} from "./generated/prisma/sql";
+} from "./db/queries/status-pins";
 import { hydrateStatusRows, StatusRowSchema } from "./status-store";
 
 const StatusIdRow = z.object({ status_id: z.string() });

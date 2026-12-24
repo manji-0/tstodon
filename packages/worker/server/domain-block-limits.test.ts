@@ -6,6 +6,7 @@ import { CoveredHosts, IsoInstant, RemoteActor } from "@tstodon/domain";
 import { authHeaders } from "../test/auth-fixture";
 import { postForm, signUp } from "../test/passkey-browser";
 import { patchD1 } from "../test/meter";
+import { queryPlan } from "../test/query-plan";
 import {
   drainHeld,
   holdQueue,
@@ -18,10 +19,10 @@ import { webfingerAnswer } from "../test/webfinger-fixture";
 import {
   listDomainBlockLimits,
   listLimitingDomainBlockIds,
-  RECORD_PAGE_SQL,
+  recordPageSql,
 } from "./domain-block-limits";
 import { unsignedFetch } from "./federated-fetch";
-import { listUnfollowedSilencedAuthorsJson } from "./generated/prisma/sql";
+import { listUnfollowedSilencedAuthorsJson } from "./db/queries/account-moderation";
 import { generateAccountKeys } from "./keys";
 import { processOutboxJob } from "./outbox-job";
 import { RemoteAccountId } from "./remote-account-id";
@@ -319,13 +320,12 @@ const limitRows = async (where: string, bind: string): Promise<number> => {
 describe("a page of a block's actors", () => {
   // Page k reads its own rows by the key's index, not the k - 1 pages before it.
   it("seeks the account domain key's index in its own order", async () => {
-    const { results } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${RECORD_PAGE_SQL}`)
-      .bind("block", "com.example.", "com.example/", "com.example.a.", 7, 500)
-      .all();
-    const details = z
-      .array(z.object({ detail: z.string() }))
-      .parse(results)
-      .map((row) => row.detail);
+    const details = await queryPlan(
+      recordPageSql(
+        { from: "com.example.", to: "com.example/" },
+        { afterKey: "com.example.a.", afterRowId: 7 },
+      ),
+    );
     expect(details.join("\n")).toMatch(/^SEARCH remote_actors USING (COVERING )?INDEX /);
     expect(details.filter((detail) => /^SCAN |TEMP B-TREE/.test(detail))).toEqual([]);
   });
