@@ -312,10 +312,7 @@ export const listFollowRequests = async (
   cursor: MaxIdCursor = {},
 ): Promise<Result<FollowEdge[], RepositoryError>> =>
   runD1(async () => {
-    const { where, order } = idCursorFragment({
-      maxId: cursor.maxId,
-      sinceId: cursor.sinceId,
-    });
+    const { where, order } = idCursorFragment(cursor);
     const { results } = await d1PrepareTyped(
       db,
       sql`SELECT id, follower_account_id AS account_id, NULL AS actor_uri FROM follows

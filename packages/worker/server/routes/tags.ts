@@ -15,7 +15,7 @@ import {
   jsonRepositoryError,
   jsonValidationError,
   PageSize,
-  queryCursor,
+  queryMaxIdCursor,
   queryLimit,
   requireUser,
   setPaginationLinks,
@@ -291,7 +291,7 @@ export const getV1FollowedTags = async (c: Context<{ Bindings: Env }, "/api/v1/f
     return jsonAuthError(c, user.error);
   }
   const limit = queryLimit(c, PageSize.domainBlocks);
-  const follows = await pageFollowedTags(c.env.DB, user.value.id, limit, queryCursor(c));
+  const follows = await pageFollowedTags(c.env.DB, user.value.id, limit, queryMaxIdCursor(c));
   if (follows.isErr()) {
     return jsonRepositoryError(c, follows.error.message);
   }

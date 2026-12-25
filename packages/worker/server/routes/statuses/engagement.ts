@@ -6,7 +6,7 @@ import {
   jsonAuthError,
   jsonRepositoryError,
   queryLimit,
-  queryCursor,
+  queryMaxIdCursor,
   requireUser,
   setLinkHeader,
   setPaginationLinks,
@@ -60,8 +60,8 @@ const statusEngagementAccounts = async (
   const limit = queryLimit(c, PageSize.accounts);
   const engaged =
     kind === "favourited_by"
-      ? await listStatusFavouritedBy(c.env.DB, target, limit, queryCursor(c))
-      : await listStatusRebloggedBy(c.env.DB, target, limit, queryCursor(c));
+      ? await listStatusFavouritedBy(c.env.DB, target, limit, queryMaxIdCursor(c))
+      : await listStatusRebloggedBy(c.env.DB, target, limit, queryMaxIdCursor(c));
   if (engaged.isErr()) {
     return jsonRepositoryError(c, engaged.error.message);
   }

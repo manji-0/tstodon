@@ -12,9 +12,14 @@ export type IdCursor = Readonly<{
 
 /**
  * The cursors of Mastodon's `paginate_by_max_id`, for a list that reads no
- * `min_id`: newest first, below `max_id` and above `since_id`.
+ * `min_id`: newest first, below `max_id` and above `since_id`. An
+ * {@link IdCursor} is not one, so a `min_id` cannot reach such a list.
  */
-export type MaxIdCursor = Readonly<{ maxId?: string | undefined; sinceId?: string | undefined }>;
+export type MaxIdCursor = Readonly<{
+  maxId?: string | undefined;
+  sinceId?: string | undefined;
+  minId?: undefined;
+}>;
 
 /**
  * Mastodon id cursors, as `Paginable#to_a_paginated_by_id`: `max_id` bounds

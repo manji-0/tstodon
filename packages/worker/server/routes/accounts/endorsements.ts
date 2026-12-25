@@ -8,7 +8,7 @@ import {
   jsonRepositoryError,
   jsonValidationError,
   queryLimit,
-  queryCursor,
+  queryMaxIdCursor,
   queryUnlimited,
   requireUser,
   setPaginationLinks,
@@ -123,7 +123,7 @@ const endorsementDocuments = async (
   const rows = await listEndorsements(
     c.env.DB,
     ownerId,
-    options.unlimited ? { kind: "All" } : { kind: "Page", limit, cursor: queryCursor(c) },
+    options.unlimited ? { kind: "All" } : { kind: "Page", limit, cursor: queryMaxIdCursor(c) },
   );
   if (rows.isErr()) {
     return jsonRepositoryError(c, rows.error.message);
@@ -146,6 +146,7 @@ const endorsementDocuments = async (
     c,
     rows.value.map((row) => row.id),
     limit,
+    { prev: "since_id" },
   );
   return c.json(documents);
 };

@@ -6,7 +6,7 @@ import { jsonStringArray, parseRows, type RepositoryError, runD1, runD1Batch } f
 import { jsonValues } from "./db/builder";
 import { newEntityId } from "./ids";
 import { nowIso } from "./clock";
-import { type IdCursor, idCursorFragment, newestFirst } from "./id-cursor";
+import { type IdCursor, type MaxIdCursor, idCursorFragment, newestFirst } from "./id-cursor";
 import { statusTargetColumns } from "./status-store";
 import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import {
@@ -279,15 +279,12 @@ const mergeStatusBoosters = (
   local: ReadonlyArray<BoosterRow>,
   remote: ReadonlyArray<BoosterRow>,
   limit: number,
-  ascending: boolean,
 ): ReadonlyArray<StatusBooster> =>
   [
     ...local.map((row) => ({ ...row, kind: "Local" as const })),
     ...remote.map((row) => ({ ...row, kind: "Remote" as const })),
   ]
-    .toSorted((left, right) =>
-      ascending ? left.id.localeCompare(right.id) : right.id.localeCompare(left.id),
-    )
+    .toSorted((left, right) => right.id.localeCompare(left.id))
     .slice(0, limit)
     .map((row) =>
       row.kind === "Local"
@@ -295,14 +292,11 @@ const mergeStatusBoosters = (
         : { kind: row.kind, id: row.id, actorUri: row.actor, createdAt: row.created_at },
     );
 
-/** True when `min_id` asks for the oldest-first side of the page. */
-const cursorAscending = (cursor: IdCursor): boolean => (cursor.minId ?? "").length > 0;
-
 export const listStatusFavouritedBy = async (
   db: D1Database,
   target: StatusTargetValue,
   limit: number,
-  cursor: IdCursor = {},
+  cursor: MaxIdCursor = {},
 ): Promise<Result<ReadonlyArray<StatusBooster>, RepositoryError>> =>
   runD1(async () => {
     const { where, order } = idCursorFragment(cursor);
@@ -321,7 +315,6 @@ export const listStatusFavouritedBy = async (
       parseRows(BoosterRow, local.results),
       parseRows(BoosterRow, remote.results),
       limit,
-      cursorAscending(cursor),
     );
   });
 
@@ -329,7 +322,7 @@ export const listStatusRebloggedBy = async (
   db: D1Database,
   target: StatusTargetValue,
   limit: number,
-  cursor: IdCursor = {},
+  cursor: MaxIdCursor = {},
 ): Promise<Result<ReadonlyArray<StatusBooster>, RepositoryError>> =>
   runD1(async () => {
     const { where, order } = idCursorFragment(cursor);
@@ -349,7 +342,6 @@ export const listStatusRebloggedBy = async (
       parseRows(BoosterRow, local.results),
       parseRows(BoosterRow, remote.results),
       limit,
-      cursorAscending(cursor),
     );
   });
 

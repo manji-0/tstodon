@@ -4,7 +4,7 @@ import { z } from "zod";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
 import { newEntityId } from "./ids";
 import { nowIso } from "./clock";
-import { type IdCursor, idCursorFragment } from "./id-cursor";
+import { type MaxIdCursor, idCursorFragment } from "./id-cursor";
 import { RemoteAccountId } from "./remote-account-id";
 import { CountedRow, d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import {
@@ -111,7 +111,7 @@ export const listBlockedAccounts = async (
   db: D1Database,
   blockerAccountId: string,
   limit: number,
-  cursor: IdCursor = {},
+  cursor: MaxIdCursor = {},
 ): Promise<Result<BlockedAccount[], RepositoryError>> =>
   runD1(async () => {
     const { where, order } = idCursorFragment(cursor);
@@ -142,7 +142,7 @@ export const listMutedAccounts = async (
   db: D1Database,
   accountId: string,
   limit: number,
-  cursor: IdCursor = {},
+  cursor: MaxIdCursor = {},
 ): Promise<Result<MutedAccount[], RepositoryError>> =>
   runD1(async () => {
     const { where, order } = idCursorFragment(cursor);

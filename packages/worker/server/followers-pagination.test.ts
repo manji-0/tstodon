@@ -90,12 +90,11 @@ describe("follower and following pagination", () => {
     expect(secondPage.ids[0]).not.toBe(firstPage.ids[0]);
     expect([first.id, second.id]).toContain(secondPage.ids[0]);
 
-    // `min_id` pages forward from a follow row id (from the Link header), back
-    // toward the newest follower.
+    // `since_id` (from the Link header) pages back toward the newest follower.
     const olderRow = /since_id=([^&>]+)>; rel="prev"/.exec(secondPage.link)?.[1];
     expect(olderRow).toBeDefined();
     const back = await page(
-      `/api/v1/accounts/${viewer.id}/followers?min_id=${olderRow ?? ""}`,
+      `/api/v1/accounts/${viewer.id}/followers?since_id=${olderRow ?? ""}`,
       "followers-page-viewer@example.com",
     );
     expect(back.ids).toEqual(firstPage.ids);

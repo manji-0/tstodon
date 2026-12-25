@@ -583,23 +583,22 @@ export const getV2NotificationsByGroupKeyAccounts = async (
   }
   // As Mastodon's `Notifications::AccountsController`: one sender per
   // notification that stored the key, newest first, paged by notification
-  // id. No notification stores an `ungrouped-<id>` key.
+  // id. Its `Link` names `min_id`, which Mastodon then does not read; it is
+  // read here, so that the link works. No notification stores an
+  // `ungrouped-<id>` key.
   const limit = queryLimit(c, PageSize.accounts);
-  const cursor = queryCursor(c);
   const target = NotificationGroup.target(c.req.param("groupKey"));
   const rows =
     target.kind === "Group"
       ? await listNotifications(c.env.DB, user.value.id, limit, {
           groupKey: target.key,
-          ...cursor,
+          ...queryCursor(c),
         })
       : ok([]);
   if (rows.isErr()) {
     return jsonRepositoryError(c, rows.error.message);
   }
-  // A `min_id` read comes back oldest first.
-  const page = cursor.minId === undefined ? rows.value : rows.value.toReversed();
-  const senderIds = page.map((row) => row.from_account_id);
+  const senderIds = rows.value.map((row) => row.from_account_id);
   const available = await availableAccountIds(c.env, senderIds);
   if (available.isErr()) {
     return jsonRepositoryError(c, available.error.message);
@@ -616,7 +615,7 @@ export const getV2NotificationsByGroupKeyAccounts = async (
   }
   setPaginationLinks(
     c,
-    page.map((row) => row.id),
+    rows.value.map((row) => row.id),
     limit,
   );
   return c.json(shown.flatMap((id) => documents.value.get(id) ?? []));

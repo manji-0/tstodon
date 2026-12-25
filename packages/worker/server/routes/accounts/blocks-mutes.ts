@@ -5,7 +5,7 @@ import {
   jsonRepositoryError,
   jsonValidationError,
   queryLimit,
-  queryCursor,
+  queryMaxIdCursor,
   requireUser,
   setPaginationLinks,
   PageSize,
@@ -149,7 +149,7 @@ export const getV1Blocks = async (c: Context<{ Bindings: Env }, "/api/v1/blocks"
     return jsonAuthError(c, user.error);
   }
   const limit = queryLimit(c, PageSize.accounts);
-  const rows = await listBlockedAccounts(c.env.DB, user.value.id, limit, queryCursor(c));
+  const rows = await listBlockedAccounts(c.env.DB, user.value.id, limit, queryMaxIdCursor(c));
   if (rows.isErr()) {
     return jsonRepositoryError(c, rows.error.message);
   }
@@ -167,6 +167,7 @@ export const getV1Blocks = async (c: Context<{ Bindings: Env }, "/api/v1/blocks"
     c,
     rows.value.map((row) => row.id),
     limit,
+    { prev: "since_id" },
   );
   return c.json(documents);
 };
@@ -181,7 +182,7 @@ export const getV1Mutes = async (c: Context<{ Bindings: Env }, "/api/v1/mutes">)
     return jsonAuthError(c, user.error);
   }
   const limit = queryLimit(c, PageSize.accounts);
-  const rows = await listMutedAccounts(c.env.DB, user.value.id, limit, queryCursor(c));
+  const rows = await listMutedAccounts(c.env.DB, user.value.id, limit, queryMaxIdCursor(c));
   if (rows.isErr()) {
     return jsonRepositoryError(c, rows.error.message);
   }
@@ -198,6 +199,7 @@ export const getV1Mutes = async (c: Context<{ Bindings: Env }, "/api/v1/mutes">)
     c,
     rows.value.map((row) => row.id),
     limit,
+    { prev: "since_id" },
   );
   return c.json(rows.value.flatMap((row) => resolved.value.get(row.accountId) ?? []));
 };
