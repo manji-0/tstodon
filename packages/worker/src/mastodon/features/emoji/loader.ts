@@ -31,31 +31,24 @@ async function importEmojiDataImpl(locale: Locale, shortcodes: boolean) {
     shortcodes ? ' and shortcodes' : '',
   );
 
-  let emojis = await fetchIfNotLoaded<CompactEmoji[]>({
-    key: locale,
-    path: localeToEmojiPath(locale),
-  });
-  if (!emojis) {
+  const path = localeToEmojiPath(locale);
+  if (await isLoaded(locale, path)) {
     return;
   }
 
-  const shortcodesData: ShortcodesDataset[] = [];
-  if (shortcodes) {
-    const shortcodesResponse = await fetchIfNotLoaded<ShortcodesDataset>({
-      key: `${locale}-shortcodes`,
-      path: localeToShortcodesPath(locale),
-    });
-    if (shortcodesResponse) {
-      shortcodesData.push(shortcodesResponse);
-    } else {
-      throw new Error(`No shortcodes data found for locale ${locale}`);
-    }
-  }
+  // The page and the Web Worker may both be here at once: each fetches all it
+  // needs, and storing the same emoji twice does no harm.
+  const [emojis, shortcodesData] = await Promise.all([
+    fetchData<CompactEmoji[]>(path),
+    shortcodes
+      ? fetchData<ShortcodesDataset>(localeToShortcodesPath(locale))
+      : undefined,
+  ]);
+  const joined = joinShortcodes(emojis, shortcodesData ? [shortcodesData] : []);
 
-  emojis = joinShortcodes(emojis, shortcodesData);
-
-  await putEmojiData(emojis, locale);
-  return emojis;
+  await putEmojiData(joined, locale);
+  await markLoaded(locale, path);
+  return joined;
 }
 
 export async function importCustomEmojiData() {
@@ -68,6 +61,10 @@ export async function importCustomEmojiData() {
     return;
   }
 
+  const emojis = (await response.json()) as CustomEmojiData[];
+  await putCustomEmojiData({ emojis, clear: true });
+
+  // Only now, so that an interrupted import is made again.
   const etag = response.headers.get('ETag');
   if (etag) {
     log('Custom emoji data fetched successfully, storing etag %s', etag);
@@ -75,9 +72,6 @@ export async function importCustomEmojiData() {
   } else {
     log('No etag found in response for custom emoji data');
   }
-
-  const emojis = (await response.json()) as CustomEmojiData[];
-  await putCustomEmojiData({ emojis, clear: true });
   return emojis;
 }
 
@@ -91,14 +85,12 @@ export async function importLegacyShortcodes() {
   if (!path) {
     throw new Error('IAMCAL shortcodes path not found');
   }
-  const shortcodesData = await fetchIfNotLoaded<ShortcodesDataset>({
-    key: 'shortcodes',
-    path,
-  });
-  if (!shortcodesData) {
+  if (await isLoaded('shortcodes', path)) {
     return;
   }
+  const shortcodesData = await fetchData<ShortcodesDataset>(path);
   await putLegacyShortcodes(shortcodesData);
+  await markLoaded('shortcodes', path);
   return Object.keys(shortcodesData);
 }
 
@@ -136,30 +128,30 @@ function localeToShortcodesPath(locale: Locale) {
   return path;
 }
 
-async function fetchIfNotLoaded<ResultType extends object[] | object>({
-  key: rawKey,
-  path,
-}: {
-  key: string;
-  path: string;
-}): Promise<ResultType | null> {
+async function isLoaded(rawKey: string, path: string) {
   const key = toValidCacheKey(rawKey);
-
-  const value = await loadCacheValue(key);
-
-  if (value === path) {
+  const loaded = (await loadCacheValue(key)) === path;
+  if (loaded) {
     log('data for %s already loaded, skipping fetch', key);
-    return null;
   }
+  return loaded;
+}
 
+/**
+ * Record that the data at `path` is stored. Call it after storing the data:
+ * whoever reads the mark takes the data to be there and does not fetch it.
+ */
+async function markLoaded(rawKey: string, path: string) {
+  const key = toValidCacheKey(rawKey);
+  log('data for %s stored, storing path', key);
+  await putCacheValue(key, path);
+}
+
+async function fetchData<ResultType extends object[] | object>(path: string) {
   const response = await fetchAndCheckEtag({ path });
   if (!response) {
-    return null;
+    throw new Error(`No emoji data in the response for ${path}`);
   }
-
-  log('data for %s fetched successfully, storing etag', key);
-  await putCacheValue(key, path);
-
   return (await response.json()) as ResultType;
 }
 
