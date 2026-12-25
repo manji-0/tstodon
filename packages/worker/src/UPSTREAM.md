@@ -216,6 +216,10 @@ tstodon replaces Mastodon's look with a flat, Linear-like design in two colour s
 
 Outside `src/`, `packages/worker/server/web-app.ts` renders the shell's `data-color-scheme` and `data-contrast` from the viewer's appearance setting (`server/appearance.ts`; upstream's Rails layout does the same from `color_scheme` / `contrast`), `auto` for a signed-out visitor, and the `theme-color` meta values from the app backgrounds (`#08090a` dark, `#f7f8f8` light; one value when the scheme is chosen). `inline/theme-selection.js` is unchanged.
 
+### Emoji import
+
+`mastodon/features/emoji/loader.ts` marks emoji data as loaded (the `etags` store) after storing it. Upstream (v4.7.6 and `main` on 2026-12-26) marks it before. The page and the Web Worker import a locale separately, so when one marked the shortcodes first, the other threw `No shortcodes data found for locale en`. An import cut off between the mark and the data left the emoji missing on every later visit. An import now fetches a locale's emoji and shortcodes together and writes no `<locale>-shortcodes` mark. The same order holds for the legacy shortcodes and the custom emoji's `ETag`. `features/emoji/loader.test.ts`.
+
 ### Fixes from upstream's main
 
 Commits from upstream's `main` after the 4.7 branch (up to `be8a7396d0`, November 2026), taken ahead of a release because they fix a bug this UI has or make it smaller. None of `main`'s commits is a runtime performance change. Most of `main`'s web UI work is the 5.0 redesign (`isRedesignEnabled()`, and components such as `components/status/status.tsx` that nothing here renders): its fixes, and fixes of regressions `main` itself introduced, were not taken. On a sync to a release that contains these commits, `git apply --3way` sees the same lines on both sides; keep upstream's version where it matches the one here.
