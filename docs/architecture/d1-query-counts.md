@@ -228,6 +228,19 @@ tstodon before (`6680f4d3`) and after (`963f88bb`), and cfwdon `9c7f503`, median
 
 The answer waits for five reads and writes in series instead of six: the token, the status, the checks, the insert, and the render beside the `Announce`. The benchmark's round count rises from 5 to 6 all the same. It counts a round when no other statement is running: the second read used to overlap the `Announce`, and the round now counted last is the notification's stream event, which starts as the response leaves.
 
+### Not done: notifications after the response
+
+Mastodon notifies from its workers, after the response. tstodon decides a favourite's or a follow's notification beside storing it, and records it beside rendering the answer, so the answer waits for no extra round. To see the most that moving this work could save, a build with it removed was timed against the current one (`82fbddd2`, medians (p10-p90) of 10 samples from interleaved builds):
+
+| Request                    | With notifications, ms |      Without, ms |
+| -------------------------- | ---------------------: | ---------------: |
+| `POST favourite`, 5 ms D1  |       34.3 (33.2-35.7) | 34.1 (30.8-34.6) |
+| `POST follow`, 5 ms D1     |       33.1 (30.9-34.3) | 32.3 (31.2-33.2) |
+| `POST favourite`, no delay |         8.7 (7.9-10.2) |    5.8 (5.4-6.1) |
+| `POST follow`, no delay    |          6.9 (6.4-7.2) |    5.4 (5.2-6.0) |
+
+With a 5 ms D1 round trip, less than 1 ms is all there is to gain. In exchange, an undo sent right after the action could run before the insert and leave a stale notification. The work stays before the response.
+
 ## Changes on this branch
 
 ### New in both servers: one recursive query for the reply tree
@@ -354,6 +367,5 @@ The remaining DO requests on writes are the rate limiter's exact buckets (one pe
 
 Next steps, in order of expected payoff:
 
-1. tstodon: move notification screening and insertion for favourites, boosts and follows after the response, as Mastodon does with its workers. Tests that read notifications right after the request would then need to wait for `waitUntil`. An undo sent right after the action could also run before the insert and leave a stale notification, so the insert has to check that the favourite, boost or follow still exists.
-2. cfwdon: fill the boost-target embed preloads in `notifications/status_preload.rs` and `streaming_home_batch.rs`, which still look up local targets one by one.
-3. cfwdon: record deferred work's D1 time in its own bucket. It is currently charged to the next request on the isolate, which feeds the load-shed heuristic (see Caveats in cfwdon's `api-latency.md`, which is not in this repository).
+1. cfwdon: fill the boost-target embed preloads in `notifications/status_preload.rs` and `streaming_home_batch.rs`, which still look up local targets one by one.
+2. cfwdon: record deferred work's D1 time in its own bucket. It is currently charged to the next request on the isolate, which feeds the load-shed heuristic (see Caveats in cfwdon's `api-latency.md`, which is not in this repository).
