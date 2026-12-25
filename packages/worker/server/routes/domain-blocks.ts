@@ -12,7 +12,7 @@ import {
   jsonRepositoryError,
   jsonValidationError,
   PageSize,
-  queryCursor,
+  queryMaxIdCursor,
   queryLimit,
   requireUser,
   setPaginationLinks,
@@ -26,7 +26,7 @@ export const getV1DomainBlocks = async (c: Context<{ Bindings: Env }, "/api/v1/d
     return jsonAuthError(c, user.error);
   }
   const limit = queryLimit(c, PageSize.domainBlocks);
-  const blocks = await pageBlockedDomains(c.env.DB, user.value.id, limit, queryCursor(c));
+  const blocks = await pageBlockedDomains(c.env.DB, user.value.id, limit, queryMaxIdCursor(c));
   if (blocks.isErr()) {
     return jsonRepositoryError(c, blocks.error.message);
   }

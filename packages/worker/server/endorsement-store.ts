@@ -4,7 +4,7 @@ import { z } from "zod";
 import { parseRows, type RepositoryError, runD1 } from "./d1";
 import { newEntityId } from "./ids";
 import { nowIso } from "./clock";
-import { type IdCursor, idCursorFragment } from "./id-cursor";
+import { type MaxIdCursor, idCursorFragment } from "./id-cursor";
 import { d1PrepareTyped, queryTyped, runTyped } from "./typed-sql";
 import {
   deleteEndorsement as deleteEndorsementSql,
@@ -37,7 +37,7 @@ export const unendorseAccount = async (
 
 /** Which endorsements a list reads: one page, or every one of them. */
 export type EndorsementPage =
-  | Readonly<{ kind: "Page"; limit: number; cursor: IdCursor }>
+  | Readonly<{ kind: "Page"; limit: number; cursor: MaxIdCursor }>
   | Readonly<{ kind: "All" }>;
 
 /** Endorsed targets, newest first, as local account ids or remote actor URIs. */

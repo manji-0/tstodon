@@ -86,10 +86,12 @@ describe("favourited_by and reblogged_by pagination", () => {
     expect(secondPage.ids[0]).not.toBe(firstPage.ids[0]);
     expect([fanA, fanB]).toContain(secondPage.ids[0]);
 
-    // `min_id` with the older row id comes back to the newest favourite.
+    // `since_id` with the older row id comes back to the newest favourite.
     const olderRow = /since_id=([^&>]+)>; rel="prev"/.exec(secondPage.link)?.[1];
     expect(olderRow).toBeDefined();
-    const back = await page(`/api/v1/statuses/${statusId}/favourited_by?min_id=${olderRow ?? ""}`);
+    const back = await page(
+      `/api/v1/statuses/${statusId}/favourited_by?since_id=${olderRow ?? ""}`,
+    );
     expect(back.ids).toEqual(firstPage.ids);
   });
 

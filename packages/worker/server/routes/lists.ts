@@ -4,7 +4,7 @@ import {
   jsonAuthError,
   jsonRepositoryError,
   jsonValidationError,
-  queryCursor,
+  queryMaxIdCursor,
   queryLimit,
   queryUnlimited,
   requireUser,
@@ -155,7 +155,7 @@ export const getV1ListsByIdAccounts = async (
   const members = await listListMembers(
     c.env.DB,
     list.value.id,
-    unlimited ? "All" : { limit, cursor: queryCursor(c) },
+    unlimited ? "All" : { limit, cursor: queryMaxIdCursor(c) },
   );
   if (members.isErr()) {
     return jsonRepositoryError(c, members.error.message);

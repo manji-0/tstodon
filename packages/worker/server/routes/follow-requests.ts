@@ -5,7 +5,7 @@ import {
   jsonAuthError,
   jsonRepositoryError,
   queryLimit,
-  queryCursor,
+  queryMaxIdCursor,
   requireUser,
   setPaginationLinks,
   PageSize,
@@ -63,7 +63,7 @@ export const getV1FollowRequests = async (
     return jsonAuthError(c, user.error);
   }
   const limit = queryLimit(c, PageSize.accounts);
-  const requests = await listFollowRequests(c.env.DB, user.value.id, limit, queryCursor(c));
+  const requests = await listFollowRequests(c.env.DB, user.value.id, limit, queryMaxIdCursor(c));
   if (requests.isErr()) {
     return jsonRepositoryError(c, requests.error.message);
   }

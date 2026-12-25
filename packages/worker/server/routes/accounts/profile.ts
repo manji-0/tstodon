@@ -11,7 +11,7 @@ import {
   jsonRepositoryError,
   jsonValidationError,
   queryLimit,
-  queryCursor,
+  queryMaxIdCursor,
   setLinkHeader,
   setPaginationLinks,
   PageSize,
@@ -261,8 +261,8 @@ const accountList = async (c: Context<{ Bindings: Env }>, kind: "followers" | "f
   }
   const edges =
     kind === "followers"
-      ? await listFollowers(c.env.DB, account.value.id, limit, queryCursor(c))
-      : await listFollowing(c.env.DB, account.value.id, limit, queryCursor(c));
+      ? await listFollowers(c.env.DB, account.value.id, limit, queryMaxIdCursor(c))
+      : await listFollowing(c.env.DB, account.value.id, limit, queryMaxIdCursor(c));
   if (edges.isErr()) {
     return jsonRepositoryError(c, edges.error.message);
   }

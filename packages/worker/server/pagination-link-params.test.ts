@@ -36,7 +36,7 @@ describe("Link header params", () => {
       const params = new URLSearchParams(query);
       expect(params.get("limit")).toBe("1");
       expect([...params.keys()].toSorted()).toEqual(
-        params.has("max_id") ? ["limit", "max_id"] : ["limit", "min_id"],
+        params.has("max_id") ? ["limit", "max_id"] : ["limit", "since_id"],
       );
     }
   });

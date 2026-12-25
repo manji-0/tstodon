@@ -12,6 +12,7 @@ import type { LocalAccount } from "@tstodon/domain";
 import { err, ok, type Result } from "neverthrow";
 import type { z } from "zod";
 import { bodyCapExceeded } from "./body-limit";
+import type { MaxIdCursor } from "./id-cursor";
 
 /**
  * A list's page size: what a Mastodon controller passes to
@@ -233,6 +234,12 @@ export const queryCursor = (
   maxId: c.req.query("max_id"),
   sinceId: c.req.query("since_id"),
   minId: c.req.query("min_id"),
+});
+
+/** {@link queryCursor} for a list Mastodon pages with `paginate_by_max_id`, which reads no `min_id`. */
+export const queryMaxIdCursor = (c: Context<{ Bindings: Env }>): MaxIdCursor => ({
+  maxId: c.req.query("max_id"),
+  sinceId: c.req.query("since_id"),
 });
 
 export const jsonAuthError = (c: Context<{ Bindings: Env }>, error: AuthError) => {
